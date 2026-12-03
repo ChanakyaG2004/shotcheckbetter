@@ -1,10 +1,14 @@
-# ShotCheck
+# ShotCheck Better — Local Photo Search and Editing
 
 ShotCheck is a local desktop photo-search application for photographers. Add a folder, index its images, and search for a scene in plain language. Original photos stay in their folders; thumbnails, metadata, and embeddings live on your Mac.
 
 ![Adding a library, indexing it, searching by description, and stepping through the preview](docs/images/demo.gif)
 
 Built as a software-engineering portfolio project: desktop process management, a typed React interface, a local REST API, transactional persistence, background jobs, thumbnail caching, and incremental processing. OpenCLIP is an isolated inference dependency.
+
+## Editor development snapshot
+
+This archive preserves the `phase-5/complete-editor` checkout, including its later non-destructive editing work: masking, retouch layers, natural-language edits with previews, lens and transform controls, XMP sidecars, and editing profiles. The search and library documentation below describes the shared ShotCheck foundation. `PLAN.md` contains the earlier design plan and may lag the preserved implementation.
 
 ## Features
 
