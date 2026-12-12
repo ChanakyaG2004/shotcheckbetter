@@ -18,7 +18,9 @@ from shotcheck.schemas.edits import (
     EditUpdate,
     HistoryEntry,
     HistoryResponse,
+    raw_defaults,
 )
+from shotcheck.services.scanner import RAW_EXTENSIONS
 
 logger = logging.getLogger(__name__)
 
@@ -37,8 +39,9 @@ class EditService:
 
     def create(self, photo_id: str, data: EditCreate) -> EditResponse:
         with self.database.session() as session:
-            self._photo(session, photo_id)
-            settings, label = EditSettings(), "Original"
+            photo = self._photo(session, photo_id)
+            raw = photo.extension.lower() in RAW_EXTENSIONS
+            settings, label = (raw_defaults() if raw else EditSettings()), "Original"
             if data.copy_from:
                 source = self._edit(session, data.copy_from)
                 if source.photo_id != photo_id:
@@ -51,7 +54,7 @@ class EditService:
             session.add(edit)
             session.flush()
             session.add(EditRevision(
-                edit_id=edit.id, revision=0, label=label, settings=settings.model_dump_json()
+                edit_id=edit.id, revision=0, label=label, settings=settings.dump()
             ))
             session.flush()
             logger.info("Edit created: %s for photo %s", edit.id, photo_id)
@@ -77,7 +80,7 @@ class EditService:
             edit.revision += 1
             session.add(EditRevision(
                 edit_id=edit.id, revision=edit.revision, label=data.label.strip(),
-                settings=data.settings.model_dump_json(),
+                settings=data.settings.dump(),
             ))
             session.flush()
             return self._response(session, edit)

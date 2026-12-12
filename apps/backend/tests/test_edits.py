@@ -90,8 +90,11 @@ def test_virtual_copies_validation_and_cascade(tmp_path: Path) -> None:
         bad = [
             settings(exposure=9),  # out of range
             {"version": 1, "basic": {"glow": 5}, "crop": {}},  # unknown field
+            {"version": 2, "tone_curve": {"rgb": [{"x": 0.5, "y": 0}, {"x": 0.2, "y": 1}]}},
+            {"version": 2, "detail": {"sharpen_amount": 200}},
+            {"version": 2, "crop": {"rotation": 45}},
             {"version": 1, "basic": {}, "crop": {"left": 0.6, "right": 0.6}},  # no area
-            {"version": 2, "basic": {}, "crop": {}},  # unknown schema version
+            {"version": 3, "basic": {}, "crop": {}},  # unknown schema version
         ]
         for body in bad:
             response = client.put(f"/api/edits/{first['id']}", json={
@@ -107,3 +110,59 @@ def test_virtual_copies_validation_and_cascade(tmp_path: Path) -> None:
         library_id = client.get("/api/libraries").json()[0]["id"]
         assert client.delete(f"/api/libraries/{library_id}").status_code == 204
         assert client.get(f"/api/edits/{first['id']}").status_code == 404
+
+
+def test_v1_settings_upgrade_and_raw_defaults(tmp_path: Path, monkeypatch) -> None:
+    from shotcheck.schemas.edits import EditSettings
+
+    upgraded = EditSettings.model_validate(
+        {"version": 1, "basic": {"exposure": 1}, "crop": {"angle": 2}})
+    assert upgraded.version == 2 and upgraded.basic.exposure == 1 and upgraded.crop.angle == 2
+    assert upgraded.tone_curve.rgb[0].x == 0 and upgraded.detail.sharpen_amount == 0
+    assert '"global"' in upgraded.dump()  # serialised with the API name, not global_
+
+    import sys
+    import types
+
+    import numpy as np
+
+    class FakeRaw:
+        def __enter__(self):  # type: ignore[no-untyped-def]
+            return self
+
+        def __exit__(self, *_a):  # type: ignore[no-untyped-def]
+            return False
+
+        def postprocess(self, **_k):  # type: ignore[no-untyped-def]
+            return np.full((20, 30, 3), 120, dtype=np.uint8)
+
+    monkeypatch.setitem(sys.modules, "rawpy", types.SimpleNamespace(
+        ColorSpace=types.SimpleNamespace(sRGB="sRGB"), imread=lambda _p: FakeRaw()))
+    folder = tmp_path / "raw"
+    folder.mkdir()
+    (folder / "shot.NEF").write_bytes(b"raw")
+    with TestClient(create_app(Settings(data_dir=tmp_path / "state"), FakeEmbeddings())) as client:
+        library_id = add_library(client, folder)
+        reindex(client, library_id)
+        photo_id = client.get(f"/api/libraries/{library_id}/photos").json()["items"][0]["id"]
+        edit = client.post(f"/api/photos/{photo_id}/edits", json={}).json()
+        assert edit["settings"]["detail"]["sharpen_amount"] == 40
+        assert edit["settings"]["detail"]["color_noise"] == 25
+        assert edit["settings"]["color_grading"]["global"]["saturation"] == 0
+
+
+def test_presets_save_list_and_delete(tmp_path: Path) -> None:
+    with TestClient(create_app(Settings(data_dir=tmp_path / "state"), FakeEmbeddings())) as client:
+        body = {"name": " Warm film ", "groups": ["basic", "color_grading", "basic"],
+                "settings": {"version": 2, "basic": {"temperature": 20}}}
+        created = client.post("/api/presets", json=body)
+        assert created.status_code == 201
+        preset = created.json()
+        assert preset["name"] == "Warm film" and preset["groups"] == ["basic", "color_grading"]
+        assert preset["settings"]["basic"]["temperature"] == 20
+        assert client.post("/api/presets", json={**body, "name": "Warm film"}).status_code == 409
+        assert client.post("/api/presets", json={**body, "groups": []}).status_code == 422
+        assert client.post("/api/presets", json={**body, "groups": ["lens"]}).status_code == 422
+        assert [p["name"] for p in client.get("/api/presets").json()] == ["Warm film"]
+        assert client.delete(f"/api/presets/{preset['id']}").status_code == 204
+        assert client.get("/api/presets").json() == []

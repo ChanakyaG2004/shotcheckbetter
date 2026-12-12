@@ -179,3 +179,15 @@ class EditRevision(Base):
     label: Mapped[str] = mapped_column(String(200))
     settings: Mapped[str] = mapped_column(Text)  # EditSettings JSON
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Preset(Base):
+    """User-saved develop settings for selected groups (e.g. tone + colour, not crop)."""
+
+    __tablename__ = "presets"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(200), unique=True)
+    groups: Mapped[str] = mapped_column(Text)  # JSON list of setting group names
+    settings: Mapped[str] = mapped_column(Text)  # EditSettings JSON
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

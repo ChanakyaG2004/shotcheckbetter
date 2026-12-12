@@ -10,7 +10,7 @@ import { PhotoDetail } from '../components/PhotoDetail';
 import { request } from '../services/api';
 import { useInfiniteScroll } from '../hooks/useInfiniteScroll';
 
-export function LibraryPage({ initial, onBack, onEdit }: { initial: Library; onBack: () => void; onEdit?: (photo: Photo) => void }) {
+export function LibraryPage({ initial, onBack, onEdit }: { initial: Library; onBack: () => void; onEdit?: (photo: Photo, photos: Photo[]) => void }) {
   const { library, job, error, starting, start, cancel, rename } = useLibrary(initial);
   const [name, setName] = useState(initial.name);
   const [renameStatus, setRenameStatus] = useState('');
@@ -59,7 +59,7 @@ export function LibraryPage({ initial, onBack, onEdit }: { initial: Library; onB
       onClose={() => setSelectedId(null)}
       onPrevious={() => setSelectedId(visible[position - 1]?.id ?? selectedId)}
       onNext={() => setSelectedId(visible[position + 1]?.id ?? selectedId)}
-      onEdit={onEdit ? () => onEdit(visible[position]) : undefined} />}
+      onEdit={onEdit ? () => onEdit(visible[position], visible) : undefined} />}
     {!library.photo_count && !library.active_job_id && <div className="empty"><h2>Ready when you are</h2><p>Click {indexLabel} to discover photos in this folder.</p></div>}
     <details className="library-settings"><summary>Library settings</summary>
       <form className="rename-form" onSubmit={e => void saveName(e)}>

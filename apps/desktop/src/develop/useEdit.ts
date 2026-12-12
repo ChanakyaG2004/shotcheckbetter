@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { request } from '../services/api';
-import { DEFAULT_SETTINGS, type EditSettings } from './settings';
+import { DEFAULT_SETTINGS, normalise, type EditSettings } from './settings';
 
 export interface EditResponse {
   id: string; photo_id: string; name: string; revision: number; latest_revision: number;
@@ -12,14 +12,26 @@ export interface HistoryEntry { revision: number; label: string; created_at: str
 export function useEdit(photoId: string) {
   const [edits, setEdits] = useState<EditResponse[]>([]);
   const [edit, setEditState] = useState<EditResponse | null>(null);
-  const [draft, setDraft] = useState<EditSettings>(DEFAULT_SETTINGS);
+  const [draft, setDraftState] = useState<EditSettings>(DEFAULT_SETTINGS);
+  // The latest local settings, updated synchronously so rapid changes never build on stale state.
+  const draftRef = useRef<EditSettings>(DEFAULT_SETTINGS);
+  const localVersion = useRef(0); // bumps on every local change, saved or not
+  const replaceDraft = useCallback((next: EditSettings) => { draftRef.current = next; setDraftState(next); }, []);
+  const setDraft = useCallback((update: EditSettings | ((current: EditSettings) => EditSettings)) => {
+    localVersion.current++;
+    replaceDraft(typeof update === 'function' ? update(draftRef.current) : update);
+  }, [replaceDraft]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [error, setError] = useState('');
   const current = useRef<EditResponse | null>(null);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
 
-  const apply = useCallback((next: EditResponse) => {
-    current.current = next; setEditState(next); setDraft(next.settings);
+  // \`useSettings\` is false when the draft changed locally after this request was queued:
+  // a server response must never overwrite newer local work.
+  const apply = useCallback((response: EditResponse, useSettings = true) => {
+    const next = { ...response, settings: normalise(response.settings) };
+    current.current = next; setEditState(next);
+    if (useSettings) replaceDraft(next.settings);
     setEdits(list => list.some(e => e.id === next.id) ? list.map(e => e.id === next.id ? next : e) : [...list, next]);
   }, []);
 
@@ -46,28 +58,34 @@ export function useEdit(photoId: string) {
 
   /** Serialise server calls so revisions are applied in order. */
   const run = useCallback((task: () => Promise<EditResponse>) => {
+    const queuedAt = localVersion.current;
     const next = queue.current.then(async () => {
-      try { apply(await task()); setError(''); }
+      try { apply(await task(), localVersion.current === queuedAt); setError(''); }
       catch (e) {
         const message = e instanceof Error ? e.message : 'Could not save the edit.';
         setError(message);
         if (current.current && /changed elsewhere/i.test(message)) apply(await request<EditResponse>(`/api/edits/${current.current.id}`));
-        else if (current.current) setDraft(current.current.settings);
+        else if (current.current && localVersion.current === queuedAt) replaceDraft(current.current.settings);
       }
     });
     queue.current = next;
     return next;
-  }, [apply]);
+  }, [apply, replaceDraft]);
 
-  const commit = useCallback((settings: EditSettings, label: string) => run(() => {
-    const base = current.current!;
-    return request<EditResponse>(`/api/edits/${base.id}`, { method: 'PUT', body: JSON.stringify({ settings, label, base_revision: base.revision }) });
-  }), [run]);
+  /** Apply a change to the latest draft and save it as one history step. */
+  const commit = useCallback((update: EditSettings | ((current: EditSettings) => EditSettings), label: string) => {
+    const settings = typeof update === 'function' ? update(draftRef.current) : update;
+    replaceDraft(settings); // the draft now equals what is being saved
+    return run(() => {
+      const base = current.current!; // revision read when this save actually runs, after earlier saves
+      return request<EditResponse>(`/api/edits/${base.id}`, { method: 'PUT', body: JSON.stringify({ settings, label, base_revision: base.revision }) });
+    });
+  }, [run, replaceDraft]);
   const undo = useCallback(() => current.current?.can_undo ? run(() => request<EditResponse>(`/api/edits/${current.current!.id}/undo`, { method: 'POST' })) : Promise.resolve(), [run]);
   const redo = useCallback(() => current.current?.can_redo ? run(() => request<EditResponse>(`/api/edits/${current.current!.id}/redo`, { method: 'POST' })) : Promise.resolve(), [run]);
   const goTo = useCallback((revision: number) => run(() => request<EditResponse>(`/api/edits/${current.current!.id}/revision`, { method: 'POST', body: JSON.stringify({ revision }) })), [run]);
   const select = useCallback((id: string) => run(() => request<EditResponse>(`/api/edits/${id}`)), [run]);
   const duplicate = useCallback(() => run(() => request<EditResponse>(`/api/photos/${photoId}/edits`, { method: 'POST', body: JSON.stringify({ copy_from: current.current!.id }) })), [run, photoId]);
 
-  return { edits, edit, draft, setDraft, history, error, commit, undo, redo, goTo, select, duplicate };
+  return { edits, edit, draft, draftRef, setDraft, history, error, commit, undo, redo, goTo, select, duplicate };
 }

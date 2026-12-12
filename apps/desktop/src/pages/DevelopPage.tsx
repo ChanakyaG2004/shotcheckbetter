@@ -1,57 +1,162 @@
-import { useCallback, useEffect, useState } from 'react';
-import { CropOverlay } from '../components/develop/CropOverlay';
-import { DevelopCanvas } from '../components/develop/DevelopCanvas';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ColorGrading } from '../components/develop/ColorGrading';
+import { ColorMixer } from '../components/develop/ColorMixer';
+import { CropOverlay, fitAspect } from '../components/develop/CropOverlay';
+import { DevelopCanvas, type Tool, type Zoom } from '../components/develop/DevelopCanvas';
+import { Filmstrip } from '../components/develop/Filmstrip';
+import { GroupsDialog } from '../components/develop/GroupsDialog';
 import { HistogramView } from '../components/develop/HistogramView';
 import { HistoryPanel } from '../components/develop/HistoryPanel';
+import { Panel } from '../components/develop/Panel';
+import { PresetsPanel } from '../components/develop/PresetsPanel';
 import { Slider } from '../components/develop/Slider';
+import { ToneCurveEditor } from '../components/develop/ToneCurveEditor';
+import { autoTone } from '../develop/auto';
+import { settingsClipboard } from '../develop/clipboard';
+import { neutralise } from '../develop/color';
 import { exportJpeg } from '../develop/exportImage';
-import type { Histogram } from '../develop/renderer';
-import { DEFAULT_CROP, describeChange, formatValue, PANELS, type BasicSettings, type EditSettings } from '../develop/settings';
+import { sourceCoordinate } from '../develop/geometry';
+import { applyPreset, BUILT_IN_PRESETS, pickGroups, type Preset, type SettingsGroup } from '../develop/presets';
+import type { DevelopRenderer, Histogram } from '../develop/renderer';
+import {
+  constrainCrop, DEFAULT_COLOR_GRADING, DEFAULT_COLOR_MIXER, DEFAULT_CROP, DEFAULT_DETAIL, DEFAULT_EFFECTS, DEFAULT_SETTINGS,
+  formatValue, GRAIN, NOISE, PRESENCE, readSlider, SHARPENING, TONE, VIGNETTE, WHITE_BALANCE, writeSlider,
+  type EditSettings, type SliderSpec,
+} from '../develop/settings';
 import { loadSource, type DevelopSource } from '../develop/source';
 import { useEdit } from '../develop/useEdit';
+import { request } from '../services/api';
 import type { Photo } from '../types/api';
 
 const SIZES: { label: string; value: number | null }[] = [
   { label: 'Full size', value: null }, { label: 'Long edge 4096 px', value: 4096 }, { label: 'Long edge 2048 px', value: 2048 },
 ];
+const ASPECTS: { label: string; value: string }[] = [
+  { label: 'Free', value: 'free' }, { label: 'Original', value: 'original' }, { label: '1 : 1', value: '1' }, { label: '4 : 5', value: '0.8' },
+  { label: '5 : 7', value: '0.7142857' }, { label: '2 : 3', value: '0.6666667' }, { label: '3 : 4', value: '0.75' }, { label: '9 : 16', value: '0.5625' },
+];
+const ZOOMS: { label: string; value: string }[] = [{ label: 'Fit', value: 'fit' }, { label: '50%', value: '0.5' }, { label: '100%', value: '1' }, { label: '200%', value: '2' }, { label: '400%', value: '4' }];
+interface UserPreset { id: string; name: string; groups: SettingsGroup[]; settings: EditSettings }
 
-export function DevelopPage({ photo, onBack }: { photo: Photo; onBack: () => void }) {
-  const { edits, edit, draft, setDraft, history, error, commit, undo, redo, goTo, select, duplicate } = useEdit(photo.id);
-  const [source, setSource] = useState<DevelopSource | null>(null);
+export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Photo; photos: Photo[]; onNavigate: (photo: Photo) => void; onBack: () => void }) {
+  const { edits, edit, draft, draftRef, setDraft, history, error, commit, undo, redo, goTo, select, duplicate } = useEdit(photo.id);
+  const [proxy, setProxy] = useState<DevelopSource | null>(null);
+  const [full, setFull] = useState<DevelopSource | null>(null);
+  const loadingFull = useRef(false);
+  const [status, setStatus] = useState('');
   const [histogram, setHistogram] = useState<Histogram | null>(null);
-  const [before, setBefore] = useState(false);
+  const renderer = useRef<DevelopRenderer | null>(null);
+  const [compare, setCompare] = useState<'off' | 'toggle' | 'split'>('off');
   const [cropMode, setCropMode] = useState(false);
+  const [aspect, setAspect] = useState('free');
+  const [clipWarning, setClipWarning] = useState(false);
+  const [zoom, setZoom] = useState<Zoom>('fit');
+  const [tool, setTool] = useState<Tool>('hand');
+  const [hoverPreset, setHoverPreset] = useState<Preset | null>(null);
+  const [userPresets, setUserPresets] = useState<UserPreset[]>([]);
+  const [dialog, setDialog] = useState<null | 'copy' | 'save-preset'>(null);
+  const [clipboard, setClipboard] = useState(settingsClipboard.get());
   const [problem, setProblem] = useState('');
   const [exportSize, setExportSize] = useState<number | null>(null);
   const [quality, setQuality] = useState(0.92);
   const [exportStatus, setExportStatus] = useState('');
   const [exporting, setExporting] = useState(false);
   const onError = useCallback((message: string) => setProblem(message), []);
+  const onRenderer = useCallback((r: DevelopRenderer | null) => { renderer.current = r; }, []);
+  useEffect(() => settingsClipboard.subscribe(() => setClipboard(settingsClipboard.get())), []);
 
   useEffect(() => {
     const abort = new AbortController();
-    loadSource(photo.id, 'proxy', abort.signal).then(setSource)
+    loadSource(photo.id, 'proxy', abort.signal).then(setProxy)
       .catch(e => { if (!abort.signal.aborted) setProblem(e instanceof Error ? e.message : 'Could not load the photo.'); });
     return () => abort.abort();
   }, [photo.id]);
+  const needFull = useCallback(() => {
+    if (loadingFull.current || full) return;
+    loadingFull.current = true;
+    setStatus('Loading full resolution…');
+    loadSource(photo.id, 'full').then(source => { setFull(source); setStatus(''); })
+      .catch(e => setStatus(e instanceof Error ? e.message : 'Could not load full resolution.'));
+  }, [photo.id, full]);
+  const loadPresets = useCallback(() => {
+    request<UserPreset[]>('/api/presets').then(setUserPresets).catch(() => {});
+  }, []);
+  useEffect(loadPresets, [loadPresets]);
 
-  const save = useCallback((next: EditSettings, label?: string) => {
+  /** Save a change built from the latest draft (never from a stale render). */
+  const save = useCallback((update: EditSettings | ((current: EditSettings) => EditSettings), label: string) => {
     if (!edit) return;
-    // Label from the change the user just made, not from the last saved state (saves may be queued).
-    if (JSON.stringify(edit.settings) !== JSON.stringify(next)) void commit(next, label ?? describeChange(edit.settings, next));
+    void commit(update, label);
   }, [edit, commit]);
-  const setBasic = (key: keyof BasicSettings, value: number) => setDraft(current => ({ ...current, basic: { ...current.basic, [key]: value } }));
+
+  const presets: Preset[] = useMemo(() => userPresets.map(p => ({ id: p.id, name: p.name, groups: p.groups, patch: pickGroups(p.settings, p.groups) })), [userPresets]);
+  const shown = hoverPreset ? applyPreset(draft, hoverPreset) : draft;
+  const before = compare === 'off' ? null : { ...DEFAULT_SETTINGS, crop: draft.crop };
+  const source = full ?? proxy;
+
+  function slider(spec: SliderSpec) {
+    return <Slider key={spec.key} id={`slider-${spec.key}`} label={spec.label} value={readSlider(draft, spec)} min={spec.min} max={spec.max}
+      step={spec.step} precision={spec.precision} unit={spec.unit} gradient={spec.gradient} defaultValue={spec.defaultValue}
+      onInput={v => setDraft(d => writeSlider(d, spec, v))}
+      onCommit={v => save(d => writeSlider(d, spec, v), `${spec.label} ${formatValue(spec, v)}`)} />;
+  }
+  const changed = (group: keyof EditSettings, defaults: unknown) => JSON.stringify(draft[group]) !== JSON.stringify(defaults);
+  const resetGroup = (group: keyof EditSettings, defaults: unknown, label: string) => save(d => ({ ...d, [group]: defaults }) as EditSettings, label);
+
+  function pick(point: { x: number; y: number }) {
+    const r = renderer.current;
+    if (!r?.source) return;
+    const { u, v } = sourceCoordinate(draftRef.current, point, r.source.width, r.source.height);
+    const rgb = r.sampleSource(u, v);
+    setTool('hand');
+    if (!rgb) return;
+    const wb = neutralise(rgb);
+    save(d => ({ ...d, basic: { ...d.basic, ...wb } }), 'White balance (eyedropper)');
+  }
+  function auto() {
+    if (!renderer.current?.source) return;
+    const tone = autoTone(renderer.current, draftRef.current);
+    save(d => ({ ...d, basic: { ...d.basic, ...tone } }), 'Auto tone');
+  }
+  function paste() {
+    const copied = settingsClipboard.get();
+    if (!copied) return;
+    save(d => applyPreset(d, { groups: copied.groups, patch: pickGroups(copied.settings, copied.groups) }), 'Paste settings');
+  }
+  function setCrop(crop: EditSettings['crop'], label: string, commitNow = true) {
+    const update = (d: EditSettings) => ({ ...d, crop: constrainCrop(crop, photo.width, photo.height) });
+    if (commitNow) save(update, label); else setDraft(update);
+  }
+  const aspectValue = aspect === 'free' ? null : aspect === 'original'
+    ? (draft.crop.rotation % 180 ? photo.height / photo.width : photo.width / photo.height) : Number(aspect);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (event.target instanceof HTMLInputElement && event.target.type !== 'range') return;
-      const command = event.metaKey || event.ctrlKey;
-      if (command && event.key.toLowerCase() === 'z') { event.preventDefault(); void (event.shiftKey ? redo() : undo()); }
-      else if (event.key === '\\') { event.preventDefault(); setBefore(value => !value); }
+      const target = event.target as HTMLElement;
+      if (target instanceof HTMLInputElement && target.type !== 'range' || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return;
+      if (document.querySelector('dialog[open]')) return;
+      const command = event.metaKey || event.ctrlKey, key = event.key.toLowerCase();
+      const inRange = target instanceof HTMLInputElement && target.type === 'range';
+      if (command && key === 'z') { event.preventDefault(); void (event.shiftKey ? redo() : undo()); return; }
+      if (command && event.shiftKey && key === 'c') { event.preventDefault(); setDialog('copy'); return; }
+      if (command && event.shiftKey && key === 'v') { event.preventDefault(); paste(); return; }
+      if (command) return;
+      if (event.key === '\\') { event.preventDefault(); setCompare(c => c === 'toggle' ? 'off' : 'toggle'); }
+      else if (key === 'y') setCompare(c => c === 'split' ? 'off' : 'split');
+      else if (key === 'j') setClipWarning(v => !v);
+      else if (key === 'z') setZoom(z => z === 'fit' ? 1 : 'fit');
+      else if (key === 'r') setCropMode(v => !v);
+      else if (key === 'w') setTool(t => t === 'eyedropper' ? 'hand' : 'eyedropper');
+      else if (event.key === 'Escape') { setCropMode(false); setTool('hand'); }
+      else if (!inRange && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
+        const index = photos.findIndex(p => p.id === photo.id);
+        const next = photos[index + (event.key === 'ArrowRight' ? 1 : -1)];
+        if (next) { event.preventDefault(); onNavigate(next); }
+      }
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [undo, redo]);
+  });
 
   async function runExport() {
     setExporting(true); setExportStatus('');
@@ -68,42 +173,111 @@ export function DevelopPage({ photo, onBack }: { photo: Photo; onBack: () => voi
     <div className="develop-toolbar">
       <button onClick={onBack}>← Library</button>
       <strong className="develop-title" title={photo.original_path}>{photo.filename}</strong>
-      {edits.length > 0 && <select aria-label="Edit version" value={edit?.id ?? ''} onChange={e => void select(e.target.value)}>
-        {edits.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
-      </select>}
-      <button onClick={() => void duplicate()} disabled={!edit} title="Duplicate this edit to try a different look">+ Virtual copy</button>
+      <select aria-label="Zoom" value={String(zoom)} onChange={e => setZoom(e.target.value === 'fit' ? 'fit' : Number(e.target.value))}>
+        {ZOOMS.map(z => <option key={z.value} value={z.value}>{z.label}</option>)}
+        {zoom !== 'fit' && !ZOOMS.some(z => z.value === String(zoom)) && <option value={String(zoom)}>{Math.round(zoom * 100)}%</option>}
+      </select>
+      <div className="segmented compact" role="group" aria-label="Compare">
+        <button aria-pressed={compare === 'toggle'} onClick={() => setCompare(c => c === 'toggle' ? 'off' : 'toggle')} title="Show before (\)">Before</button>
+        <button aria-pressed={compare === 'split'} onClick={() => setCompare(c => c === 'split' ? 'off' : 'split')} title="Before | after (Y)">Split</button>
+      </div>
+      <button aria-pressed={clipWarning} onClick={() => setClipWarning(v => !v)} title="Show clipped highlights (red) and shadows (blue) (J)">Clipping</button>
       <span className="spacer" />
+      {status && <span className="muted toolbar-status" role="status">{status}</span>}
+      <button onClick={() => setDialog('copy')} title="Copy settings (⇧⌘C)">Copy</button>
+      <button onClick={paste} disabled={!clipboard} title="Paste settings (⇧⌘V)">Paste</button>
       <button onClick={() => void undo()} disabled={!edit?.can_undo} title="Undo (⌘Z)">Undo</button>
       <button onClick={() => void redo()} disabled={!edit?.can_redo} title="Redo (⇧⌘Z)">Redo</button>
-      <button aria-pressed={before} onClick={() => setBefore(value => !value)} title="Before / after (\)">{before ? 'Showing before' : 'Before / after'}</button>
+      <button onClick={() => save({ ...DEFAULT_SETTINGS }, 'Reset all')} title="Reset every setting">Reset all</button>
     </div>
     {(problem || error) && <p className="error" role="alert">{problem || error}</p>}
-    <div className="develop-body">
-      <DevelopCanvas source={source} settings={draft} before={before} cropMode={cropMode} onHistogram={setHistogram} onError={onError}>
-        {cropMode && <CropOverlay crop={draft.crop} onChange={crop => setDraft(d => ({ ...d, crop }))} onCommit={crop => save({ ...draft, crop }, 'Crop')} />}
-      </DevelopCanvas>
+    <div className="develop-body three">
+      <aside className="develop-left" aria-label="Versions, presets, and history">
+        <section className="dev-panel open">
+          <div className="dev-panel-head"><span className="dev-panel-title">Versions</span></div>
+          <div className="dev-panel-body versions">
+            {edits.length > 0 && <select aria-label="Edit version" value={edit?.id ?? ''} onChange={e => void select(e.target.value)}>
+              {edits.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
+            </select>}
+            <button onClick={() => void duplicate()} disabled={!edit} title="Duplicate this edit to try a different look">+ Virtual copy</button>
+          </div>
+        </section>
+        <Panel title="Presets">
+          <PresetsPanel builtIn={BUILT_IN_PRESETS} user={presets} onHover={setHoverPreset}
+            onApply={preset => { setHoverPreset(null); save(d => applyPreset(d, preset), `Preset: ${preset.name}`); }}
+            onSave={() => setDialog('save-preset')}
+            onDelete={preset => { void request(`/api/presets/${preset.id}`, { method: 'DELETE' }).then(loadPresets); }} />
+        </Panel>
+        <Panel title="History">
+          {edit && <HistoryPanel entries={history} current={edit.revision} onSelect={revision => void goTo(revision)} />}
+        </Panel>
+      </aside>
+      <div className="develop-centre">
+        <DevelopCanvas source={source} fullSize={{ width: photo.width, height: photo.height }} settings={shown} before={before} split={compare === 'split'}
+          cropMode={cropMode} clipWarning={clipWarning} zoom={zoom} tool={tool} onZoom={setZoom} onNeedFullResolution={needFull}
+          onPick={pick} onRenderer={onRenderer} onHistogram={setHistogram} onError={onError}>
+          {cropMode && <CropOverlay crop={draft.crop} aspect={aspectValue} source={{ width: photo.width, height: photo.height }}
+            onChange={crop => setDraft(d => ({ ...d, crop }))} onCommit={crop => save(d => ({ ...d, crop }), 'Crop')} />}
+        </DevelopCanvas>
+        <Filmstrip photos={photos} current={photo.id} onSelect={onNavigate} />
+      </div>
       <aside className="develop-panel" aria-label="Adjustments">
         <HistogramView histogram={histogram} />
-        <section>
-          <div className="panel-heading"><h3>Crop &amp; straighten</h3>
-            <button aria-pressed={cropMode} onClick={() => setCropMode(value => !value)}>{cropMode ? 'Done' : 'Crop'}</button></div>
-          <div className="slider" onDoubleClick={() => { const next = { ...draft, crop: { ...draft.crop, angle: 0 } }; setDraft(next); save(next); }}>
-            <label htmlFor="slider-angle">Straighten</label><output htmlFor="slider-angle">{draft.crop.angle.toFixed(1)}°</output>
-            <input id="slider-angle" type="range" min={-45} max={45} step={0.1} value={draft.crop.angle}
-              onChange={e => setDraft(d => ({ ...d, crop: { ...d.crop, angle: Number(e.target.value) } }))}
-              onPointerUp={() => save(draft, `Straighten ${draft.crop.angle.toFixed(1)}°`)} onKeyUp={() => save(draft, `Straighten ${draft.crop.angle.toFixed(1)}°`)} />
+        <Panel title="Basic" onReset={() => save(d => ({ ...d, basic: { ...DEFAULT_SETTINGS.basic } }), 'Reset basic')}
+          canReset={JSON.stringify(draft.basic) !== JSON.stringify(DEFAULT_SETTINGS.basic)}
+          actions={<button className="panel-action" onClick={auto} title="Set tone automatically">Auto</button>}>
+          <div className="sub-head"><span>White balance</span>
+            <button className={tool === 'eyedropper' ? 'tool active' : 'tool'} aria-pressed={tool === 'eyedropper'} onClick={() => setTool(t => t === 'eyedropper' ? 'hand' : 'eyedropper')}
+              title="Click something that should be neutral grey (W)">Eyedropper</button></div>
+          {WHITE_BALANCE.map(slider)}
+          <div className="sub-head"><span>Tone</span></div>
+          {TONE.map(slider)}
+          <div className="sub-head"><span>Presence</span></div>
+          {PRESENCE.map(slider)}
+        </Panel>
+        <Panel title="Tone curve" defaultOpen={false} onReset={() => resetGroup('tone_curve', DEFAULT_SETTINGS.tone_curve, 'Reset tone curve')} canReset={changed('tone_curve', DEFAULT_SETTINGS.tone_curve)}>
+          <ToneCurveEditor curve={draft.tone_curve} histogram={histogram} onChange={tone_curve => setDraft(d => ({ ...d, tone_curve }))}
+            onCommit={(tone_curve, label) => save(d => ({ ...d, tone_curve }), label)} />
+        </Panel>
+        <Panel title="Colour mixer" defaultOpen={false} onReset={() => resetGroup('color_mixer', DEFAULT_COLOR_MIXER, 'Reset colour mixer')} canReset={changed('color_mixer', DEFAULT_COLOR_MIXER)}>
+          <ColorMixer mixer={draft.color_mixer} onChange={color_mixer => setDraft(d => ({ ...d, color_mixer }))}
+            onCommit={(color_mixer, label) => save(d => ({ ...d, color_mixer }), label)} />
+        </Panel>
+        <Panel title="Colour grading" defaultOpen={false} onReset={() => resetGroup('color_grading', DEFAULT_COLOR_GRADING, 'Reset colour grading')} canReset={changed('color_grading', DEFAULT_COLOR_GRADING)}>
+          <ColorGrading grading={draft.color_grading} onChange={color_grading => setDraft(d => ({ ...d, color_grading }))}
+            onCommit={(color_grading, label) => save(d => ({ ...d, color_grading }), label)} />
+        </Panel>
+        <Panel title="Detail" defaultOpen={false} onReset={() => resetGroup('detail', DEFAULT_DETAIL, 'Reset detail')} canReset={changed('detail', DEFAULT_DETAIL)}>
+          {zoom === 'fit' && <p className="muted hint">Zoom to 100% (Z) to judge sharpening and noise reduction.</p>}
+          {SHARPENING.map(slider)}
+          <div className="sub-head"><span>Noise reduction</span></div>
+          {NOISE.map(slider)}
+        </Panel>
+        <Panel title="Effects" defaultOpen={false} onReset={() => resetGroup('effects', DEFAULT_EFFECTS, 'Reset effects')} canReset={changed('effects', DEFAULT_EFFECTS)}>
+          <div className="sub-head"><span>Post-crop vignette</span></div>
+          {VIGNETTE.map(slider)}
+          <div className="sub-head"><span>Grain</span></div>
+          {GRAIN.map(slider)}
+        </Panel>
+        <Panel title="Crop & geometry" defaultOpen={false} onReset={() => { setCropMode(false); resetGroup('crop', DEFAULT_CROP, 'Reset crop'); }} canReset={changed('crop', DEFAULT_CROP)}
+          actions={<button className={cropMode ? 'panel-action active' : 'panel-action'} aria-pressed={cropMode} onClick={() => setCropMode(v => !v)} title="Crop (R)">{cropMode ? 'Done' : 'Crop'}</button>}>
+          <label className="field inline"><span>Aspect</span>
+            <select value={aspect} onChange={e => {
+              setAspect(e.target.value);
+              const value = e.target.value === 'free' ? null : e.target.value === 'original' ? (draft.crop.rotation % 180 ? photo.height / photo.width : photo.width / photo.height) : Number(e.target.value);
+              if (value) { const frame = draft.crop.rotation % 180 ? { width: photo.height, height: photo.width } : { width: photo.width, height: photo.height }; setCrop(fitAspect(draft.crop, value, frame), 'Crop aspect'); setCropMode(true); }
+            }}>{ASPECTS.map(a => <option key={a.value} value={a.value}>{a.label}</option>)}</select>
+            {aspectValue && aspectValue !== 1 && <button className="tool" onClick={() => setAspect(String(1 / aspectValue))} title="Swap portrait / landscape">⇄</button>}
+          </label>
+          <div className="geometry-buttons">
+            <button onClick={() => setCrop({ ...DEFAULT_CROP, rotation: ((draft.crop.rotation + 270) % 360) as 0, flip_horizontal: draft.crop.flip_horizontal }, `Rotate ${(draft.crop.rotation + 270) % 360}°`)} title="Rotate left">⟲ Rotate left</button>
+            <button onClick={() => setCrop({ ...DEFAULT_CROP, rotation: ((draft.crop.rotation + 90) % 360) as 0, flip_horizontal: draft.crop.flip_horizontal }, `Rotate ${(draft.crop.rotation + 90) % 360}°`)} title="Rotate right">⟳ Rotate right</button>
+            <button aria-pressed={draft.crop.flip_horizontal} onClick={() => setCrop({ ...draft.crop, flip_horizontal: !draft.crop.flip_horizontal }, 'Flip horizontal')}>⇋ Flip</button>
           </div>
-          <button className="link-button" onClick={() => { const next = { ...draft, crop: DEFAULT_CROP }; setDraft(next); save(next); }}
-            disabled={JSON.stringify(draft.crop) === JSON.stringify(DEFAULT_CROP)}>Reset crop</button>
-        </section>
-        {PANELS.map(panel => <section key={panel.title}>
-          <h3>{panel.title}</h3>
-          {panel.sliders.map(spec => <Slider key={spec.key} spec={spec} value={draft.basic[spec.key]}
-            onInput={value => setBasic(spec.key, value)}
-            onCommit={value => save({ ...draft, basic: { ...draft.basic, [spec.key]: value } }, `${spec.label} ${formatValue(spec, value)}`)} />)}
-        </section>)}
-        <section>
-          <h3>Export</h3>
+          <Slider id="slider-angle" label="Straighten" value={draft.crop.angle} min={-45} max={45} step={0.1} precision={1} unit="°"
+            onInput={v => setCrop({ ...draft.crop, angle: v }, '', false)} onCommit={v => setCrop({ ...draft.crop, angle: v }, `Straighten ${v.toFixed(1)}°`)} />
+        </Panel>
+        <Panel title="Export">
           <div className="export-options">
             <select aria-label="Export size" value={exportSize ?? ''} onChange={e => setExportSize(e.target.value ? Number(e.target.value) : null)}>
               {SIZES.map(size => <option key={size.label} value={size.value ?? ''}>{size.label}</option>)}
@@ -114,12 +288,16 @@ export function DevelopPage({ photo, onBack }: { photo: Photo; onBack: () => voi
           </div>
           <button className="primary" onClick={() => void runExport()} disabled={exporting || !edit}>{exporting ? 'Exporting…' : 'Export JPEG'}</button>
           {exportStatus && <p className="muted export-status" role="status">{exportStatus}</p>}
-        </section>
-        <section>
-          <h3>History</h3>
-          {edit && <HistoryPanel entries={history} current={edit.revision} onSelect={revision => void goTo(revision)} />}
-        </section>
+        </Panel>
       </aside>
     </div>
+    {dialog === 'copy' && <GroupsDialog title="Copy settings" confirmLabel="Copy" initial={clipboard?.groups}
+      onClose={() => setDialog(null)} onConfirm={groups => { settingsClipboard.set({ settings: draft, groups }); setDialog(null); setStatus('Settings copied — paste with ⇧⌘V'); }} />}
+    {dialog === 'save-preset' && <GroupsDialog title="Save preset" confirmLabel="Save preset" withName
+      onClose={() => setDialog(null)} onConfirm={(groups, name) => {
+        void request('/api/presets', { method: 'POST', body: JSON.stringify({ name, groups, settings: draft }) })
+          .then(() => { loadPresets(); setDialog(null); })
+          .catch(e => setProblem(e instanceof Error ? e.message : 'Could not save the preset.'));
+      }} />}
   </div>;
 }

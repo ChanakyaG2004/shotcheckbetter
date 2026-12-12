@@ -1,26 +1,40 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { croppedSize, DevelopRenderer, type Histogram } from '../../develop/renderer';
-import { DEFAULT_BASIC, type EditSettings } from '../../develop/settings';
+import type { EditSettings } from '../../develop/settings';
 import type { DevelopSource } from '../../develop/source';
+
+export type Zoom = 'fit' | number; // number: device pixels per full-resolution pixel (1 = 100%)
+export type Tool = 'hand' | 'eyedropper';
 
 interface Props {
   source: DevelopSource | null;
+  fullSize: { width: number; height: number }; // full-resolution photo dimensions
   settings: EditSettings;
-  before: boolean;
+  before: EditSettings | null;     // shown instead of the edit (toggle) or beside it (split)
+  split: boolean;
   cropMode: boolean;
+  clipWarning: boolean;
+  zoom: Zoom;
+  tool: Tool;
+  onZoom: (zoom: Zoom) => void;
+  onNeedFullResolution: () => void;
+  onPick: (point: { x: number; y: number }) => void; // eyedropper, crop-space 0..1
+  onRenderer: (renderer: DevelopRenderer | null) => void;
   onHistogram: (histogram: Histogram) => void;
   onError: (message: string) => void;
-  children?: ReactNode; // overlays positioned over the rendered image (crop handles)
+  children?: ReactNode;
 }
 
-/** GPU preview: re-renders on every settings change, sized to fit its container. */
-export function DevelopCanvas({ source, settings, before, cropMode, onHistogram, onError, children }: Props) {
+export function DevelopCanvas(props: Props) {
+  const { source, fullSize, settings, before, split, cropMode, clipWarning, zoom, tool, onZoom, onNeedFullResolution, onPick, onRenderer, onHistogram, onError, children } = props;
   const container = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const renderer = useRef<DevelopRenderer | null>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
   const [loaded, setLoaded] = useState(0);
+  const [centre, setCentre] = useState({ x: 0.5, y: 0.5 });
   const lastHistogram = useRef(0);
+  const pan = useRef<{ x: number; y: number; start: { x: number; y: number }; moved: boolean } | null>(null);
 
   useLayoutEffect(() => {
     const element = container.current;
@@ -32,10 +46,10 @@ export function DevelopCanvas({ source, settings, before, cropMode, onHistogram,
 
   useEffect(() => {
     if (!canvas.current) return;
-    try { renderer.current = new DevelopRenderer(canvas.current, { preserveDrawingBuffer: true }); }
+    try { renderer.current = new DevelopRenderer(canvas.current, { preserveDrawingBuffer: true }); onRenderer(renderer.current); }
     catch (e) { onError(e instanceof Error ? e.message : 'GPU editing is unavailable.'); }
-    return () => { renderer.current?.dispose(); renderer.current = null; };
-  }, [onError]);
+    return () => { renderer.current?.dispose(); renderer.current = null; onRenderer(null); };
+  }, [onError, onRenderer]);
 
   useEffect(() => {
     if (!source || !renderer.current) return;
@@ -43,27 +57,99 @@ export function DevelopCanvas({ source, settings, before, cropMode, onHistogram,
     catch (e) { onError(e instanceof Error ? e.message : 'Could not load the photo onto the GPU.'); }
   }, [source, onError]);
 
-  const shown: EditSettings = before ? { ...settings, basic: DEFAULT_BASIC } : settings;
-  const frame = source ? (cropMode ? { width: source.width, height: source.height } : croppedSize(shown, source.width, source.height)) : null;
-  const scale = frame && box.width && box.height ? Math.min(box.width / frame.width, box.height / frame.height) : 0;
-  const display = frame ? { width: Math.floor(frame.width * scale), height: Math.floor(frame.height * scale) } : null;
+  const shown = before && !split ? before : settings;
+  const effectiveZoom: Zoom = cropMode ? 'fit' : zoom;
+  const frame = cropMode ? croppedSize({ ...shown, crop: { ...shown.crop, left: 0, top: 0, right: 1, bottom: 1 } }, fullSize.width, fullSize.height)
+    : croppedSize(shown, fullSize.width, fullSize.height);
+  const ratio = window.devicePixelRatio || 1;
+  const fitScale = box.width && box.height ? Math.min(box.width / frame.width, box.height / frame.height) : 0; // css px per full px
+
+  // Visible region of the crop (0..1) and the canvas's css size.
+  let tile: [number, number, number, number] = [0, 0, 1, 1];
+  let display = { width: Math.floor(frame.width * fitScale), height: Math.floor(frame.height * fitScale) };
+  if (effectiveZoom !== 'fit') {
+    const scale = effectiveZoom / ratio;
+    const vw = box.width / (frame.width * scale), vh = box.height / (frame.height * scale);
+    const cx = vw >= 1 ? 0.5 : Math.min(1 - vw / 2, Math.max(vw / 2, centre.x));
+    const cy = vh >= 1 ? 0.5 : Math.min(1 - vh / 2, Math.max(vh / 2, centre.y));
+    tile = [cx - vw / 2, cy - vh / 2, cx + vw / 2, cy + vh / 2];
+    display = { width: Math.floor(box.width), height: Math.floor(box.height) };
+  }
+
+  // Ask for full resolution when the view needs more detail than the loaded source has.
+  useEffect(() => {
+    if (effectiveZoom === 'fit' || !source) return;
+    if (source.width < fullSize.width && effectiveZoom > source.width / fullSize.width * 1.05) onNeedFullResolution();
+  }, [effectiveZoom, source, fullSize.width, onNeedFullResolution]);
 
   useEffect(() => {
     const active = renderer.current;
-    if (!active || !source || !display || display.width < 2 || display.height < 2 || !loaded) return;
+    if (!active || !source || display.width < 2 || display.height < 2 || !loaded) return;
     const id = requestAnimationFrame(() => {
-      // Device pixels, but never more than the source has: upscaling adds GPU work and blur.
-      const ratio = Math.min(window.devicePixelRatio || 1, frame!.width / display.width);
-      active.render(shown, Math.round(display.width * ratio), Math.round(display.height * ratio), { ignoreCrop: cropMode });
+      // Device pixels, but never more than the loaded source can supply when fitted.
+      const loadedScale = source.width / fullSize.width;
+      let width: number, height: number;
+      if (effectiveZoom === 'fit') {
+        // Height follows width at the image's exact aspect, so the preview is never stretched.
+        width = Math.max(1, Math.round(Math.min(display.width * ratio, frame.width * loadedScale)));
+        height = Math.max(1, Math.round(width * frame.height / frame.width));
+      } else {
+        width = Math.max(1, Math.round(display.width * ratio)); height = Math.max(1, Math.round(display.height * ratio));
+      }
+      // One draw: the edit, the "before" (toggle), or both halves (split).
+      active.render(shown, width, height,
+        { ignoreCrop: cropMode, clipWarning: clipWarning && shown === settings, tile, before: split && before ? before : undefined });
       const now = performance.now();
       if (now - lastHistogram.current > 120) { lastHistogram.current = now; onHistogram(active.histogram(shown)); }
     });
     return () => cancelAnimationFrame(id);
   });
 
-  return <div ref={container} className="develop-canvas">
-    <div className="develop-frame" style={display ? { width: display.width, height: display.height } : { visibility: 'hidden' }}>
-      <canvas ref={canvas} data-testid="develop-canvas" aria-label={before ? 'Photo before edits' : 'Edited photo'} role="img" style={display ?? undefined} />
+  const toCrop = (event: React.PointerEvent | React.MouseEvent) => {
+    const rect = canvas.current!.getBoundingClientRect();
+    return { x: tile[0] + (event.clientX - rect.left) / rect.width * (tile[2] - tile[0]), y: tile[1] + (event.clientY - rect.top) / rect.height * (tile[3] - tile[1]) };
+  };
+
+  function pointerDown(event: React.PointerEvent) {
+    if (cropMode) return;
+    if (tool === 'eyedropper') { onPick(toCrop(event)); return; }
+    (event.target as Element).setPointerCapture(event.pointerId);
+    pan.current = { x: event.clientX, y: event.clientY, start: { x: (tile[0] + tile[2]) / 2, y: (tile[1] + tile[3]) / 2 }, moved: false };
+  }
+  function pointerMove(event: React.PointerEvent) {
+    const state = pan.current;
+    if (!state || effectiveZoom === 'fit') return;
+    const dx = event.clientX - state.x, dy = event.clientY - state.y;
+    if (Math.hypot(dx, dy) > 3) state.moved = true;
+    const scale = effectiveZoom / ratio;
+    setCentre({ x: state.start.x - dx / (frame.width * scale), y: state.start.y - dy / (frame.height * scale) });
+  }
+  function pointerUp(event: React.PointerEvent) {
+    const state = pan.current;
+    pan.current = null;
+    if (!state || state.moved || cropMode) return;
+    // Click without dragging: fit ⇄ 100% at the clicked point.
+    if (effectiveZoom === 'fit') { setCentre(toCrop(event)); onZoom(1); } else onZoom('fit');
+  }
+  function wheel(event: React.WheelEvent) {
+    if (cropMode) return;
+    if (event.ctrlKey || event.metaKey) {
+      const current = effectiveZoom === 'fit' ? fitScale * ratio : effectiveZoom;
+      const next = Math.min(8, Math.max(fitScale * ratio, current * Math.exp(-event.deltaY * 0.01)));
+      setCentre(toCrop(event));
+      onZoom(next <= fitScale * ratio * 1.01 ? 'fit' : next);
+    } else if (effectiveZoom !== 'fit') {
+      const scale = effectiveZoom / ratio;
+      setCentre(c => ({ x: c.x + event.deltaX / (frame.width * scale), y: c.y + event.deltaY / (frame.height * scale) }));
+    }
+  }
+
+  const cursor = cropMode ? 'default' : tool === 'eyedropper' ? 'crosshair' : effectiveZoom === 'fit' ? 'zoom-in' : pan.current ? 'grabbing' : 'grab';
+  return <div ref={container} className="develop-canvas" onWheel={wheel}>
+    <div className="develop-frame" style={source ? { width: display.width, height: display.height } : { visibility: 'hidden' }}>
+      <canvas ref={canvas} data-testid="develop-canvas" role="img" aria-label={before && !split ? 'Photo before edits' : 'Edited photo'}
+        style={{ width: display.width, height: display.height, cursor }} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} />
+      {split && before && <div className="split-labels" aria-hidden="true"><span>Before</span><span>After</span></div>}
       {children}
     </div>
     {!source && <p className="muted develop-loading" role="status">Loading photo…</p>}

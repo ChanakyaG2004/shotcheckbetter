@@ -7,7 +7,8 @@ import type { SearchResponse } from '../types/api';
 
 vi.mock('../services/api', () => ({ request: vi.fn() }));
 const mocked = vi.mocked(request);
-beforeEach(() => mocked.mockReset());
+// Braces matter: a function returned from beforeEach is run by Vitest as a cleanup hook.
+beforeEach(() => { mocked.mockReset(); });
 
 it('ignores a stale response when the user clears a running search', async () => {
   let resolve!: (result: SearchResponse) => void;

@@ -10,7 +10,7 @@ export default function App() {
   const health = useHealth();
   const [library, setLibrary] = useState<Library | null>(null);
   const [settings, setSettings] = useState(false);
-  const [developing, setDeveloping] = useState<Photo | null>(null);
+  const [developing, setDeveloping] = useState<{ photo: Photo; photos: Photo[] } | null>(null);
   return <main className={developing && !settings ? 'shell wide' : 'shell'}>
     <header><strong>ShotCheck<span className="brand-dot">.</span></strong><div className="header-actions"><span className={`connection ${health.status}`} data-testid="health">{health.status === 'online' ? 'Local engine connected' : health.status === 'connecting' ? 'Connecting…' : 'Local engine offline'}</span>
       <button className="header-button" onClick={() => setSettings(true)} aria-current={settings ? 'page' : undefined}>Settings</button></div></header>
@@ -18,7 +18,8 @@ export default function App() {
     {health.model?.model_status === 'loading' && <p role="status" className="progress-panel">Preparing the local search model… First use downloads about 600 MB of model weights. Your photos stay on this Mac.</p>}
     {health.model?.model_error && <p className="error" role="alert">{health.model.model_error}</p>}
     {settings ? <SettingsPage onBack={() => setSettings(false)} /> :
-      developing ? <DevelopPage key={developing.id} photo={developing} onBack={() => setDeveloping(null)} /> :
-      library ? <LibraryPage key={library.id} initial={library} onBack={() => setLibrary(null)} onEdit={setDeveloping} /> : <LibrariesPage onOpen={setLibrary} />}
+      developing ? <DevelopPage key={developing.photo.id} photo={developing.photo} photos={developing.photos}
+        onNavigate={photo => setDeveloping(d => d && { ...d, photo })} onBack={() => setDeveloping(null)} /> :
+      library ? <LibraryPage key={library.id} initial={library} onBack={() => setLibrary(null)} onEdit={(photo, photos) => setDeveloping({ photo, photos })} /> : <LibrariesPage onOpen={setLibrary} />}
   </main>;
 }
