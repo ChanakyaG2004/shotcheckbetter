@@ -194,10 +194,11 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
   async function runExport() {
     setExporting(true); setExportStatus('');
     try {
-      const bytes = await exportPhoto(photo.id, draftRef.current, exportOptions, setExportStatus, renderer.current ?? undefined);
+      // Own offscreen GPU context: the on-screen preview keeps its texture and keeps drawing.
+      const session = await exportPhoto(photo.id, draftRef.current, exportOptions, setExportStatus, undefined, full ?? undefined);
       const stem = photo.filename.replace(/\.[^.]+$/, '');
-      const saved = await window.shotcheck.exportImage(bytes, `${stem}-edited.${EXTENSIONS[exportOptions.format]}`);
-      if (renderer.current && source) renderer.current.setSource(source); // restore the preview source
+      setExportStatus('Saving…');
+      const saved = await window.shotcheck.saveExport(session, `${stem}-edited.${EXTENSIONS[exportOptions.format]}`);
       setExportStatus(saved ? `Exported to ${saved}` : 'Export cancelled.');
     } catch (e) { setExportStatus(e instanceof Error ? e.message : 'Export failed.'); }
     finally { setExporting(false); }
@@ -250,7 +251,7 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
       </aside>
       <div className="develop-centre">
         <DevelopCanvas source={source} fullSize={{ width: photo.width, height: photo.height }} settings={shown} before={before} split={compare === 'split'}
-          cropMode={cropMode} clipWarning={clipWarning} zoom={zoom} tool={tool} onZoom={setZoom} onNeedFullResolution={needFull}
+          cropMode={cropMode} clipWarning={clipWarning} zoom={zoom} tool={tool} onZoom={setZoom} onNeedFullResolution={needFull} busy={exporting}
           onPick={pick} onRenderer={onRenderer} onHistogram={setHistogram} onError={onError}>
           {cropMode && <CropOverlay crop={draft.crop} aspect={aspectValue} source={{ width: photo.width, height: photo.height }}
             onChange={crop => setDraft(d => ({ ...d, crop }))} onCommit={crop => save(d => ({ ...d, crop }), 'Crop')} />}

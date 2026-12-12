@@ -272,3 +272,11 @@ void main() {
   }
   outColor = vec4(e, 1.0);
 }`;
+
+// Copies an RGB16F upload into the RGBA16F working texture, texel for texel (no JS-side
+// RGBA expansion: that would double the CPU memory of a 45-megapixel photo).
+export const COPY_FRAGMENT = `#version 300 es
+precision highp float;
+uniform highp sampler2D uRgb;
+out vec4 outColor;
+void main() { outColor = vec4(texelFetch(uRgb, ivec2(gl_FragCoord.xy), 0).rgb, 1.0); }`;

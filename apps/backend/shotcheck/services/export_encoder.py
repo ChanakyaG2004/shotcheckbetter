@@ -25,21 +25,54 @@ def srgb_profile() -> bytes:
     return ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
 
 
+# Standard photographic fields carried into exports. Proprietary MakerNotes and embedded
+# previews are dropped (a Nikon NEF carries ~200 KB; JPEG EXIF must fit in 64 KB), and
+# serial numbers are left out deliberately.
+IFD0_FIELDS = (0x010F, 0x0110, 0x0132, 0x013B, 0x8298)  # Make, Model, DateTime, Artist, Copyright
+EXIF_FIELDS = (
+    0x829A, 0x829D, 0x8822, 0x8827, 0x8832,  # exposure time, f-number, program, ISO, sensitivity
+    0x9003, 0x9004, 0x9010, 0x9011, 0x9012,  # original/digitised times and their offsets
+    0x9201, 0x9202, 0x9204, 0x9205, 0x9207, 0x9209, 0x920A,  # shutter, aperture, bias, metering...
+    0x9290, 0x9291, 0x9292,  # sub-second times
+    0xA402, 0xA403, 0xA405, 0xA406,  # exposure mode, white balance, 35 mm focal length, scene
+    0xA432, 0xA433, 0xA434,  # lens specification, make, model
+)
+MAX_EXIF_BYTES = 60_000
+
+
 def camera_exif(original: Path, keep_location: bool) -> bytes | None:
-    """EXIF from the original (JPEG/HEIC/PNG/TIFF and TIFF-based RAW when readable)."""
+    """Curated camera metadata from the original (JPEG/HEIC/PNG/TIFF and TIFF-based RAW such
+    as NEF or DNG, when Pillow can read them)."""
     try:
         with Image.open(original) as image:
-            exif = image.getexif()
-            exif.get_ifd(EXIF_IFD)  # load the camera sub-IFD so it is written back out
-            if not keep_location and GPS_IFD in exif:
-                del exif[GPS_IFD]
-    except Exception:  # unreadable container (most RAW formats): export without EXIF
+            source = image.getexif()
+            source_exif = source.get_ifd(EXIF_IFD)
+            source_gps = source.get_ifd(GPS_IFD) if keep_location else {}
+    except Exception:  # unreadable container (e.g. ARW, CR3): export without camera metadata
         return None
-    if not len(exif):
+    exif = Image.Exif()
+    for tag in IFD0_FIELDS:
+        if tag in source:
+            exif[tag] = source[tag]
+    camera = {tag: source_exif[tag] for tag in EXIF_FIELDS if tag in source_exif}
+    if camera:
+        exif[EXIF_IFD] = camera
+    if source_gps:
+        exif[GPS_IFD] = dict(source_gps)
+    if not camera and not any(tag in exif for tag in IFD0_FIELDS):
         return None
-    exif[ORIENTATION] = 1
+    exif[ORIENTATION] = 1  # pixels are already upright
     exif[SOFTWARE] = "ShotCheck"
-    return exif.tobytes()
+    try:
+        data = exif.tobytes()
+    except Exception:  # a malformed value in the original: keep the export, skip metadata
+        logger.warning("Could not serialise camera metadata from %s", original.name, exc_info=True)
+        return None
+    if len(data) > MAX_EXIF_BYTES:
+        logger.warning("Camera metadata from %s too large (%d bytes); omitted",
+                       original.name, len(data))
+        return None
+    return data
 
 
 def _tiff16(pixels: np.ndarray, icc: bytes) -> bytes:
@@ -88,19 +121,31 @@ def _tiff16(pixels: np.ndarray, icc: bytes) -> bytes:
     return out.getvalue()
 
 
-def encode(payload: bytes, width: int, height: int, fmt: Format, quality: int,
-           original: Path | None, keep_location: bool) -> bytes:
+def resize(pixels: np.ndarray, width: int, height: int) -> np.ndarray:
+    """High-quality downscale (Lanczos). 16-bit data is resampled per channel in float."""
+    if (pixels.shape[1], pixels.shape[0]) == (width, height):
+        return pixels
+    if pixels.dtype == np.uint8:
+        image = Image.fromarray(np.ascontiguousarray(pixels[..., :3]), "RGB")
+        return np.asarray(image.resize((width, height), Image.Resampling.LANCZOS, reducing_gap=3.0))
+    channels = []
+    for c in range(3):
+        plane = Image.fromarray(np.ascontiguousarray(pixels[..., c], dtype=np.float32), "F")
+        channels.append(np.asarray(plane.resize((width, height), Image.Resampling.LANCZOS)))
+    return np.clip(np.rint(np.stack(channels, axis=-1)), 0, 65535).astype(np.uint16)
+
+
+def encode_array(pixels: np.ndarray, fmt: Format, quality: int, original: Path | None,
+                 keep_location: bool) -> bytes:
+    """pixels: H x W x 3 (or 4, alpha ignored); uint8 for JPEG/PNG, uint16 for TIFF."""
     icc = srgb_profile()
     if fmt == "tiff16":
-        expected = width * height * 6
-        if len(payload) != expected:
-            raise ValueError(f"Expected {expected} bytes of 16-bit RGB, got {len(payload)}.")
-        pixels = np.frombuffer(payload, dtype="<u2").reshape(height, width, 3)
-        return _tiff16(pixels, icc)
-    expected = width * height * 4
-    if len(payload) != expected:
-        raise ValueError(f"Expected {expected} bytes of RGBA, got {len(payload)}.")
-    image = Image.frombuffer("RGBA", (width, height), payload, "raw", "RGBA", 0, 1).convert("RGB")
+        if pixels.dtype != np.uint16:
+            raise ValueError("16-bit TIFF needs 16-bit pixels.")
+        return _tiff16(np.ascontiguousarray(pixels[..., :3]), icc)
+    if pixels.dtype != np.uint8:
+        raise ValueError("JPEG and PNG need 8-bit pixels.")
+    image = Image.fromarray(np.ascontiguousarray(pixels[..., :3]), "RGB")
     exif = camera_exif(original, keep_location) if original else None
     out = io.BytesIO()
     options: dict[str, object] = {"icc_profile": icc}

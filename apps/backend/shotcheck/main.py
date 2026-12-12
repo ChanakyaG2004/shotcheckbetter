@@ -27,6 +27,7 @@ from shotcheck.db.database import Database
 from shotcheck.ml.openclip_model import OpenClipEmbeddingService
 from shotcheck.services.develop_source import DevelopSourceService
 from shotcheck.services.embedding_service import EmbeddingService
+from shotcheck.services.export_sessions import ExportSessions
 from shotcheck.services.indexing_service import IndexingService
 from shotcheck.services.preference_service import PreferenceService, apply_preferences
 from shotcheck.services.thumbnail_service import ThumbnailService
@@ -53,6 +54,7 @@ def create_app(
         app.state.develop = DevelopSourceService(config)
         app.state.renditions = config.data_dir / "renditions"
         app.state.renditions.mkdir(parents=True, exist_ok=True)
+        app.state.exports = ExportSessions(config.data_dir)
         app.state.embeddings = embeddings or OpenClipEmbeddingService(config)
         app.state.indexing = IndexingService(
             database, app.state.thumbnails, app.state.embeddings, config.batch_size,

@@ -22,11 +22,12 @@ interface Props {
   onRenderer: (renderer: DevelopRenderer | null) => void;
   onHistogram: (histogram: Histogram) => void;
   onError: (message: string) => void;
+  busy?: boolean; // an export is using the GPU: skip histogram readbacks (they stall on the GPU)
   children?: ReactNode;
 }
 
 export function DevelopCanvas(props: Props) {
-  const { source, fullSize, settings, before, split, cropMode, clipWarning, zoom, tool, onZoom, onNeedFullResolution, onPick, onRenderer, onHistogram, onError, children } = props;
+  const { source, fullSize, settings, before, split, cropMode, clipWarning, zoom, tool, onZoom, onNeedFullResolution, onPick, onRenderer, onHistogram, onError, busy, children } = props;
   const container = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const renderer = useRef<DevelopRenderer | null>(null);
@@ -100,7 +101,7 @@ export function DevelopCanvas(props: Props) {
       active.render(shown, width, height,
         { ignoreCrop: cropMode, clipWarning: clipWarning && shown === settings, tile, before: split && before ? before : undefined });
       const now = performance.now();
-      if (now - lastHistogram.current > 120) { lastHistogram.current = now; onHistogram(active.histogram(shown)); }
+      if (!busy && now - lastHistogram.current > 120) { lastHistogram.current = now; onHistogram(active.histogram(shown)); }
     });
     return () => cancelAnimationFrame(id);
   });

@@ -29,9 +29,9 @@ export function BatchExportDialog({ photos, onClose }: { photos: Photo[]; onClos
         setProgress({ done: index, status: `${photo.filename}: preparing…` });
         try {
           const { settings } = await request<{ settings: EditSettings }>(`/api/photos/${photo.id}/primary-edit`);
-          const bytes = await exportPhoto(photo.id, settings, options, status => setProgress({ done: index, status: `${photo.filename}: ${status}` }), renderer);
+          const session = await exportPhoto(photo.id, settings, options, status => setProgress({ done: index, status: `${photo.filename}: ${status}` }), renderer, undefined, () => cancelled.current);
           const name = `${photo.filename.replace(/\.[^.]+$/, '')}${suffix}.${EXTENSIONS[options.format]}`;
-          await window.shotcheck.saveExportInFolder(target.token, name, bytes);
+          await window.shotcheck.saveExportInFolder(target.token, name, session);
           exported++;
         } catch (e) { failures.push(`${photo.filename}: ${e instanceof Error ? e.message : 'failed'}`); }
       }

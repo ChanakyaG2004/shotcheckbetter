@@ -22,7 +22,8 @@
     "verify:dist": "node scripts/verify_distribution.mjs",
     "screenshots": "node scripts/screenshots.mjs",
     "fetch:editing-models": ".venv/bin/python scripts/fetch_editing_models.py",
-    "eval:retouch": ".venv/bin/python scripts/retouch_eval.py"
+    "eval:retouch": ".venv/bin/python scripts/retouch_eval.py",
+    "measure:develop": "node scripts/measure_develop.mjs"
   },
   "engines": {
     "node": ">=22.12.0"

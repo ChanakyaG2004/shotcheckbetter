@@ -1,6 +1,6 @@
 import { halfToFloat, whiteBalanceMatrix, type Mat3 } from './color';
 import { buildCurveLut, curveIsIdentity, LUT_SIZE } from './curve';
-import { FRAGMENT, VERTEX } from './shaders';
+import { COPY_FRAGMENT, FRAGMENT, VERTEX } from './shaders';
 import type { DevelopSource } from './source';
 import { BANDS, DEFAULT_BASIC, DEFAULT_COLOR_GRADING, DEFAULT_COLOR_MIXER, orientedSize, type EditSettings, type GradeWheel } from './settings';
 
@@ -40,7 +40,9 @@ export class DevelopRenderer {
   private curveTexture: WebGLTexture;
   private curveKey = '';
   private target: { framebuffer: WebGLFramebuffer; texture: WebGLTexture; size: number } | null = null;
-  private pixels: Uint16Array | null = null; // RGBA halfs, kept for the eyedropper
+  private samples: { width: number; height: number; rgb: Float32Array } | null = null; // small grid for the eyedropper
+  private copyProgram: WebGLProgram | null = null;
+  private loaded: DevelopSource | null = null;
   source: { width: number; height: number } | null = null;
   readonly mipmaps: boolean;
 
@@ -79,40 +81,90 @@ export class DevelopRenderer {
 
   setSource(source: DevelopSource): void {
     const { gl } = this;
+    if (source === this.loaded) return; // already on the GPU
     if (source.width > this.maxTextureSize || source.height > this.maxTextureSize) {
       throw new Error(`This photo (${source.width} × ${source.height}) is larger than the GPU can edit (${this.maxTextureSize} px).`);
     }
-    const count = source.width * source.height;
-    const rgba = new Uint16Array(count * 4);
-    for (let i = 0, j = 0; i < count; i++, j += 3) {
-      rgba[i * 4] = source.halfs[j]; rgba[i * 4 + 1] = source.halfs[j + 1]; rgba[i * 4 + 2] = source.halfs[j + 2]; rgba[i * 4 + 3] = 0x3c00;
-    }
     if (this.texture) gl.deleteTexture(this.texture);
-    this.texture = gl.createTexture();
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, source.width, source.height, 0, gl.RGBA, gl.HALF_FLOAT, rgba);
-    if (this.mipmaps) gl.generateMipmap(gl.TEXTURE_2D);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, this.mipmaps ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR);
+    if (this.mipmaps) {
+      // Upload RGB, then copy into a mipmapped RGBA16F texture on the GPU.
+      const upload = gl.createTexture()!;
+      gl.activeTexture(gl.TEXTURE4);
+      gl.bindTexture(gl.TEXTURE_2D, upload);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB16F, source.width, source.height, 0, gl.RGB, gl.HALF_FLOAT, source.halfs);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      this.texture = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.texture);
+      const levels = Math.floor(Math.log2(Math.max(source.width, source.height))) + 1;
+      gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA16F, source.width, source.height);
+      const framebuffer = gl.createFramebuffer()!;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.texture, 0);
+      const copy = this.copyProgram ??= (() => {
+        const program = gl.createProgram()!;
+        gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, VERTEX));
+        gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, COPY_FRAGMENT));
+        gl.bindAttribLocation(program, gl.getAttribLocation(this.program, 'aPosition'), 'aPosition');
+        gl.linkProgram(program);
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(`GPU copy error: ${gl.getProgramInfoLog(program)}`);
+        return program;
+      })();
+      gl.useProgram(copy);
+      gl.activeTexture(gl.TEXTURE4);
+      gl.bindTexture(gl.TEXTURE_2D, upload);
+      gl.uniform1i(gl.getUniformLocation(copy, 'uRgb'), 4);
+      gl.viewport(0, 0, source.width, source.height);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteFramebuffer(framebuffer);
+      gl.deleteTexture(upload);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.texture);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.useProgram(this.program);
+    } else {
+      this.texture = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.texture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB16F, source.width, source.height, 0, gl.RGB, gl.HALF_FLOAT, source.halfs);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    }
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     this.source = { width: source.width, height: source.height };
-    this.pixels = rgba;
+    this.loaded = source;
+    // Eyedropper grid: at most 1024 px on the long edge, each cell a 2×2 average.
+    const step = Math.max(1, Math.ceil(Math.max(source.width, source.height) / 1024));
+    const gw = Math.ceil(source.width / step), gh = Math.ceil(source.height / step);
+    const rgb = new Float32Array(gw * gh * 3);
+    for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+      for (let c = 0; c < 3; c++) {
+        let sum = 0, n = 0;
+        for (let dy = 0; dy < Math.min(2, step); dy++) for (let dx = 0; dx < Math.min(2, step); dx++) {
+          const sx = Math.min(source.width - 1, x * step + dx), sy = Math.min(source.height - 1, y * step + dy);
+          sum += halfToFloat(source.halfs[(sy * source.width + sx) * 3 + c]); n++;
+        }
+        rgb[(y * gw + x) * 3 + c] = sum / n;
+      }
+    }
+    this.samples = { width: gw, height: gh, rgb };
   }
 
-  /** Linear RGB of the source at a normalised source position (eyedropper), averaged over 5×5. */
+  /** Linear RGB of the source at a normalised position (eyedropper), averaged over a small area. */
   sampleSource(u: number, v: number): [number, number, number] | null {
-    if (!this.pixels || !this.source) return null;
-    const { width, height } = this.source;
+    if (!this.samples) return null;
+    const { width, height, rgb } = this.samples;
     const cx = Math.round(u * (width - 1)), cy = Math.round(v * (height - 1));
     const sum = [0, 0, 0]; let n = 0;
-    for (let y = cy - 2; y <= cy + 2; y++) for (let x = cx - 2; x <= cx + 2; x++) {
+    for (let y = cy - 1; y <= cy + 1; y++) for (let x = cx - 1; x <= cx + 1; x++) {
       if (x < 0 || y < 0 || x >= width || y >= height) continue;
-      const i = (y * width + x) * 4;
-      for (let c = 0; c < 3; c++) sum[c] += halfToFloat(this.pixels[i + c]);
-      n++;
+      const i = (y * width + x) * 3;
+      sum[0] += rgb[i]; sum[1] += rgb[i + 1]; sum[2] += rgb[i + 2]; n++;
     }
     return n ? [sum[0] / n, sum[1] / n, sum[2] / n] : null;
   }
@@ -240,43 +292,61 @@ export class DevelopRenderer {
     return output;
   }
 
-  /** Like renderPixels, but in 32-bit float (for 16-bit TIFF): top-down RGB, 0..1 encoded sRGB. */
-  renderFloat(settings: EditSettings, width: number, height: number, tileSize = 2048, onProgress?: (done: number) => void): Float32Array {
+  /** Full-resolution export: render in horizontal bands (tiles of up to 2048 px) and hand
+   * each finished band to \`onBand\` (top-down rows; RGBA 8-bit, or RGB 16-bit when \`sixteenBit\`).
+   * Only one band is ever held in memory, and the event loop runs between tiles. */
+  async streamBands(
+    settings: EditSettings, width: number, height: number, sixteenBit: boolean,
+    onBand: (band: Uint8Array<ArrayBuffer> | Uint16Array<ArrayBuffer>, y: number, rows: number) => Promise<void>,
+    onProgress?: (done: number) => void,
+  ): Promise<void> {
     const { gl } = this;
-    if (!this.mipmaps) throw new Error('16-bit export needs GPU float render targets, which this Mac does not provide.');
-    const output = new Float32Array(width * height * 3);
-    const size = Math.min(tileSize, Math.max(width, height));
+    if (sixteenBit && !this.mipmaps) throw new Error('16-bit export needs GPU float render targets, which this Mac does not provide.');
+    const size = Math.min(2048, Math.max(width, height));
     const texture = gl.createTexture()!;
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, size, size);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, sixteenBit ? gl.RGBA32F : gl.RGBA8, size, size);
     const framebuffer = gl.createFramebuffer()!;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-    const tile = new Float32Array(size * size * 4);
+    const tile8 = sixteenBit ? null : new Uint8Array(size * size * 4);
+    const tile32 = sixteenBit ? new Float32Array(size * size * 4) : null;
     const tiles = Math.ceil(width / size) * Math.ceil(height / size);
     let done = 0;
     try {
       for (let y0 = 0; y0 < height; y0 += size) {
+        const rows = Math.min(size, height - y0);
+        const band = sixteenBit ? new Uint16Array(new ArrayBuffer(width * rows * 6)) : new Uint8Array(new ArrayBuffer(width * rows * 4));
         for (let x0 = 0; x0 < width; x0 += size) {
-          const w = Math.min(size, width - x0), h = Math.min(size, height - y0);
-          this.draw(settings, [w, h], [x0 / width, y0 / height, (x0 + w) / width, (y0 + h) / height], {});
-          gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, tile);
-          for (let row = 0; row < h; row++) {
-            const from = (h - 1 - row) * w * 4, to = ((y0 + row) * width + x0) * 3;
-            for (let x = 0; x < w; x++) {
-              output[to + x * 3] = tile[from + x * 4]; output[to + x * 3 + 1] = tile[from + x * 4 + 1]; output[to + x * 3 + 2] = tile[from + x * 4 + 2];
+          const w = Math.min(size, width - x0);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+          this.draw(settings, [w, rows], [x0 / width, y0 / height, (x0 + w) / width, (y0 + rows) / height], {});
+          if (tile32) {
+            gl.readPixels(0, 0, w, rows, gl.RGBA, gl.FLOAT, tile32);
+            const out = band as Uint16Array;
+            for (let row = 0; row < rows; row++) {
+              const from = (rows - 1 - row) * w * 4, to = (row * width + x0) * 3; // framebuffer rows are bottom-up
+              for (let x = 0; x < w; x++) for (let c = 0; c < 3; c++) out[to + x * 3 + c] = Math.round(Math.min(1, Math.max(0, tile32[from + x * 4 + c])) * 65535);
+            }
+          } else {
+            gl.readPixels(0, 0, w, rows, gl.RGBA, gl.UNSIGNED_BYTE, tile8!);
+            const out = band as Uint8Array;
+            for (let row = 0; row < rows; row++) {
+              const from = (rows - 1 - row) * w * 4;
+              out.set(tile8!.subarray(from, from + w * 4), (row * width + x0) * 4);
             }
           }
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
           onProgress?.(++done / tiles);
+          await new Promise(resolve => setTimeout(resolve, 0)); // keep the interface responsive
         }
+        await onBand(band, y0, rows);
       }
     } finally {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.deleteFramebuffer(framebuffer);
       gl.deleteTexture(texture);
     }
-    return output;
   }
 
   histogram(settings: EditSettings, bins = 64): Histogram {
@@ -302,6 +372,7 @@ export class DevelopRenderer {
     if (this.target) { gl.deleteFramebuffer(this.target.framebuffer); gl.deleteTexture(this.target.texture); }
     gl.deleteTexture(this.curveTexture);
     gl.deleteProgram(this.program);
-    this.texture = null; this.target = null; this.source = null; this.pixels = null;
+    if (this.copyProgram) gl.deleteProgram(this.copyProgram);
+    this.texture = null; this.target = null; this.source = null; this.samples = null; this.loaded = null; this.copyProgram = null;
   }
 }
