@@ -20,7 +20,9 @@
     "dist": "npm run build && npm run build:backend && npm run bundle:model && npm run dist --workspace @shotcheck/desktop",
     "test:e2e": "node scripts/e2e.mjs",
     "verify:dist": "node scripts/verify_distribution.mjs",
-    "screenshots": "node scripts/screenshots.mjs"
+    "screenshots": "node scripts/screenshots.mjs",
+    "fetch:editing-models": ".venv/bin/python scripts/fetch_editing_models.py",
+    "eval:retouch": ".venv/bin/python scripts/retouch_eval.py"
   },
   "engines": {
     "node": ">=22.12.0"

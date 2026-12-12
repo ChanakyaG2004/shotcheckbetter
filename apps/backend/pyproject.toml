@@ -9,7 +9,7 @@ description = "Local desktop photo library and semantic search backend"
 requires-python = ">=3.11,<3.12"
 dependencies = [
   "fastapi>=0.115,<1", "uvicorn>=0.34,<1", "pydantic-settings>=2.7,<3",
-  "sqlalchemy>=2.0,<3", "Pillow>=11,<13", "numpy>=2,<3", "rawpy>=0.27,<0.28", "pillow-heif>=1.8,<2",
+  "sqlalchemy>=2.0,<3", "Pillow>=11,<13", "numpy>=2,<3", "rawpy>=0.27,<0.28", "pillow-heif>=1.8,<2", "transformers>=5.24,<5.25",
   "torch>=2.6,<3", "torchvision>=0.21,<1", "open_clip_torch>=3,<4", "filelock>=3.18,<4"
 ]
 
