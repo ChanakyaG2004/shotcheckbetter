@@ -41,7 +41,10 @@ class Library(Base):
 
 class Photo(Base):
     __tablename__ = "photos"
-    __table_args__ = (UniqueConstraint("library_id", "path"),)
+    __table_args__ = (
+        UniqueConstraint("library_id", "path"),
+        CheckConstraint("rating >= 0 AND rating <= 5", name="photo_rating_range"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     library_id: Mapped[str] = mapped_column(
@@ -58,6 +61,10 @@ class Photo(Base):
     thumbnail_path: Mapped[str | None]
     indexed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Culling metadata (schema v2).
+    rating: Mapped[int] = mapped_column(default=0, server_default="0")
+    flag: Mapped[str | None] = mapped_column(String(10))  # "pick" | "reject" | None
+    color_label: Mapped[str | None] = mapped_column(String(10))  # red/yellow/green/blue/purple
 
 
 # Keyset pagination of the gallery orders by (filename, id) within a library.
@@ -190,4 +197,39 @@ class Preset(Base):
     name: Mapped[str] = mapped_column(String(200), unique=True)
     groups: Mapped[str] = mapped_column(Text)  # JSON list of setting group names
     settings: Mapped[str] = mapped_column(Text)  # EditSettings JSON
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Collection(Base):
+    """A named set of photos that can span libraries."""
+
+    __tablename__ = "collections"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(200), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CollectionPhoto(Base):
+    __tablename__ = "collection_photos"
+
+    collection_id: Mapped[str] = mapped_column(
+        ForeignKey("collections.id", ondelete="CASCADE"), primary_key=True
+    )
+    photo_id: Mapped[str] = mapped_column(
+        ForeignKey("photos.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Rendition(Base):
+    """GPU-rendered thumbnail of an edit, uploaded by the app; stale when revision differs."""
+
+    __tablename__ = "renditions"
+
+    edit_id: Mapped[str] = mapped_column(
+        ForeignKey("edits.id", ondelete="CASCADE"), primary_key=True
+    )
+    revision: Mapped[int]
+    path: Mapped[str] = mapped_column(String)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

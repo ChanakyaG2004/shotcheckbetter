@@ -9,8 +9,9 @@ from sqlalchemy.orm import Session
 
 from shotcheck.core.errors import AppError
 from shotcheck.db.database import Database
-from shotcheck.db.models import ACTIVE_STATUSES, IndexingJob, Library, Photo
+from shotcheck.db.models import ACTIVE_STATUSES, Edit, IndexingJob, Library, Photo
 from shotcheck.schemas.library import LibraryCreate, LibraryResponse, LibraryUpdate
+from shotcheck.services.catalog import rendition_file
 
 logger = logging.getLogger(__name__)
 
@@ -41,10 +42,12 @@ class LibraryService:
         database: Database,
         thumbnails: "ThumbnailService",
         develop: "DevelopSourceService | None" = None,
+        renditions: Path | None = None,
     ):
         self.database = database
         self.thumbnails = thumbnails
         self.develop = develop
+        self.renditions = renditions
 
     def create(self, data: LibraryCreate) -> LibraryResponse:
         path = validate_folder(data.folder_path)
@@ -104,8 +107,15 @@ class LibraryService:
                 )
             ):
                 raise AppError("Cancel indexing before removing this library.", 409)
+            edit_ids = list(session.scalars(
+                select(Edit.id).join(Photo, Edit.photo_id == Photo.id)
+                .where(Photo.library_id == library_id)))
             session.delete(library)
         logger.info("Library removed: %s", library_id)
+        if self.renditions is not None:
+            for edit_id in edit_ids:
+                for size in ("thumb", "preview"):
+                    rendition_file(self.renditions, edit_id, size).unlink(missing_ok=True)
         self.thumbnails.cleanup(self.database, library_id)
         if self.develop is not None:
             self.develop.cleanup(self.database, library_id)

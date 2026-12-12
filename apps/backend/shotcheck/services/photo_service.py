@@ -1,22 +1,29 @@
 import base64
 import binascii
 import json
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from PIL import Image
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy.orm import Session
 
 from shotcheck.core.errors import AppError
 from shotcheck.db.database import Database
-from shotcheck.db.models import Library, Photo
+from shotcheck.db.models import CollectionPhoto, Library, Photo
 from shotcheck.schemas.photo import PhotoPage, PhotoResponse
+from shotcheck.services.catalog import EditInfo, edit_info, is_edited, rendition_file
 from shotcheck.services.image_loader import open_photo
 from shotcheck.services.scanner import PhotoMetadata
 from shotcheck.services.thumbnail_service import ThumbnailService
 
 
-def photo_response(photo: Photo) -> PhotoResponse:
+def photo_response(photo: Photo, info: EditInfo | None = None) -> PhotoResponse:
     version = f"{photo.modified_at}-{photo.file_size}"
+    if info and info.rendition_revision is not None:
+        version += f"-{info.edit_id[:8]}r{info.rendition_revision}"  # refresh when re-rendered
     return PhotoResponse(
         id=photo.id,
         filename=photo.filename,
@@ -25,7 +32,40 @@ def photo_response(photo: Photo) -> PhotoResponse:
         height=photo.height,
         thumbnail_url=f"/api/photos/{photo.id}/thumbnail?v={version}",
         preview_url=f"/api/photos/{photo.id}/preview?v={version}",
+        rating=photo.rating or 0,
+        flag=photo.flag,  # type: ignore[arg-type]
+        color_label=photo.color_label,  # type: ignore[arg-type]
+        edited=bool(info and info.edited),
     )
+
+
+def photo_responses(session: Session, photos: Sequence[Photo]) -> list[PhotoResponse]:
+    info = edit_info(session, [photo.id for photo in photos])
+    return [photo_response(photo, info.get(photo.id)) for photo in photos]
+
+
+@dataclass(frozen=True)
+class PhotoFilter:
+    min_rating: int = 0
+    flag: str | None = None  # "pick" | "reject" | "unflagged"
+    color_label: str | None = None  # a colour, or "none"
+    edited: bool | None = None
+
+    def conditions(self) -> list[Any]:
+        conditions: list[Any] = []
+        if self.min_rating:
+            conditions.append(Photo.rating >= self.min_rating)
+        if self.flag == "unflagged":
+            conditions.append(Photo.flag.is_(None))
+        elif self.flag:
+            conditions.append(Photo.flag == self.flag)
+        if self.color_label == "none":
+            conditions.append(Photo.color_label.is_(None))
+        elif self.color_label:
+            conditions.append(Photo.color_label == self.color_label)
+        if self.edited is not None:
+            conditions.append(is_edited() if self.edited else ~is_edited())
+        return conditions
 
 
 def encode_cursor(photo: Photo) -> str:
@@ -48,22 +88,36 @@ def decode_cursor(cursor: str) -> tuple[str, str]:
 
 
 class PhotoService:
-    def __init__(self, database: Database, thumbnails: ThumbnailService):
-        self.database, self.thumbnails = database, thumbnails
+    def __init__(
+        self, database: Database, thumbnails: ThumbnailService, renditions: Path | None = None
+    ):
+        self.database, self.thumbnails, self.renditions = database, thumbnails, renditions
 
     def list(
-        self, library_id: str, offset: int, limit: int, cursor: str | None = None
+        self,
+        library_id: str | None,
+        offset: int,
+        limit: int,
+        cursor: str | None = None,
+        filters: PhotoFilter | None = None,
+        collection_id: str | None = None,
     ) -> PhotoPage:
-        """Gallery page ordered by (filename, id). A cursor (keyset) takes precedence
-        over offset and stays efficient and stable for large libraries."""
+        """Photos of a library or a collection, filtered, ordered by (filename, id). A cursor
+        (keyset) takes precedence over offset and stays efficient for large catalogues."""
+        conditions = (filters or PhotoFilter()).conditions()
         with self.database.session() as session:
-            if session.get(Library, library_id) is None:
-                raise AppError("Library not found.", 404)
-            total = (
-                session.scalar(select(func.count(Photo.id)).where(Photo.library_id == library_id))
-                or 0
-            )
-            statement = select(Photo).where(Photo.library_id == library_id)
+            if collection_id is not None:
+                scope: Any = Photo.id.in_(
+                    select(CollectionPhoto.photo_id).where(
+                        CollectionPhoto.collection_id == collection_id
+                    )
+                )
+            else:
+                if session.get(Library, library_id) is None:
+                    raise AppError("Library not found.", 404)
+                scope = Photo.library_id == library_id
+            total = session.scalar(select(func.count(Photo.id)).where(scope, *conditions)) or 0
+            statement = select(Photo).where(scope, *conditions)
             if cursor:
                 after_name, after_id = decode_cursor(cursor)
                 statement = statement.where(
@@ -80,7 +134,7 @@ class PhotoService:
             has_more = len(photos) > limit
             photos = photos[:limit]
             return PhotoPage(
-                items=[photo_response(photo) for photo in photos],
+                items=photo_responses(session, photos),
                 total=total,
                 offset=offset,
                 limit=limit,
@@ -88,7 +142,22 @@ class PhotoService:
             )
 
     def get(self, photo_id: str) -> PhotoResponse:
-        return photo_response(self._photo(photo_id))
+        with self.database.session() as session:
+            photo = session.get(Photo, photo_id)
+            if photo is None:
+                raise AppError("Photo not found.", 404)
+            return photo_responses(session, [photo])[0]
+
+    def rendition(self, photo_id: str, preview: bool) -> Path | None:
+        """The primary edit's GPU rendition, when the app has uploaded one."""
+        if self.renditions is None:
+            return None
+        with self.database.session() as session:
+            info = edit_info(session, [photo_id]).get(photo_id)
+        if info is None or info.rendition_revision is None:
+            return None
+        path = rendition_file(self.renditions, info.edit_id, "preview" if preview else "thumb")
+        return path if path.is_file() else None
 
     def _photo(self, photo_id: str) -> Photo:
         with self.database.session() as session:
@@ -98,6 +167,9 @@ class PhotoService:
             return photo
 
     def image_path(self, photo_id: str, preview: bool = False) -> Path:
+        rendered = self.rendition(photo_id, preview)
+        if rendered is not None:
+            return rendered
         photo = self._photo(photo_id)
         metadata = PhotoMetadata(
             Path(photo.path), photo.filename, photo.extension, photo.file_size, photo.modified_at

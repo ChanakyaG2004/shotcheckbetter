@@ -4,6 +4,7 @@ Edits are data only. Nothing here reads or writes the original photo (PLAN.md I2
 """
 
 import logging
+from pathlib import Path
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
@@ -20,6 +21,7 @@ from shotcheck.schemas.edits import (
     HistoryResponse,
     raw_defaults,
 )
+from shotcheck.services.catalog import rendition_file
 from shotcheck.services.scanner import RAW_EXTENSIONS
 
 logger = logging.getLogger(__name__)
@@ -125,9 +127,12 @@ class EditService:
             session.flush()
             return self._response(session, edit)
 
-    def delete(self, edit_id: str) -> None:
+    def delete(self, edit_id: str, renditions: Path | None = None) -> None:
         with self.database.session() as session:
             session.delete(self._edit(session, edit_id))
+        if renditions is not None:
+            for size in ("thumb", "preview"):
+                rendition_file(renditions, edit_id, size).unlink(missing_ok=True)
 
     @staticmethod
     def _photo(session: Session, photo_id: str) -> Photo:

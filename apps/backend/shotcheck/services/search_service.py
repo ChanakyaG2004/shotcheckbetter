@@ -9,6 +9,7 @@ from shotcheck.core.errors import AppError
 from shotcheck.db.database import Database
 from shotcheck.db.models import Embedding, Library, Photo
 from shotcheck.schemas.search import MatchStrength, SearchRequest, SearchResponse, SearchResult
+from shotcheck.services.catalog import edit_info
 from shotcheck.services.embedding_codec import deserialize, normalize
 from shotcheck.services.embedding_service import EmbeddingService, Vector
 from shotcheck.services.photo_service import photo_response
@@ -67,10 +68,11 @@ class SearchService:
                     photo.id: photo
                     for photo in session.scalars(select(Photo).where(Photo.id.in_(ranked_ids)))
                 }
+                info = edit_info(session, ranked_ids)
             thresholds = getattr(self.embeddings, "match_thresholds", None)
             results = [
                 SearchResult(
-                    **photo_response(photos[photo_id]).model_dump(),
+                    **photo_response(photos[photo_id], info.get(photo_id)).model_dump(),
                     score=score,
                     match=match_strength(score, thresholds),
                 )
@@ -133,7 +135,7 @@ class SearchService:
         in_library = Photo.library_id == library_id
         searched = session.scalar(select(func.count(Photo.id)).where(in_library)) or 0
         total = session.scalar(select(func.count(Photo.id)).where(in_library, position > 0)) or 0
-        matches = session.scalars(
+        matches = list(session.scalars(
             select(Photo)
             .where(in_library, position > 0)
             .order_by(
@@ -144,11 +146,13 @@ class SearchService:
                 Photo.id,
             )
             .limit(request.limit)
-        )
+        ))
+        info = edit_info(session, [photo.id for photo in matches])
         return SearchResponse(
             query=request.query,
             mode="filename",
-            results=[SearchResult(**photo_response(photo).model_dump()) for photo in matches],
+            results=[SearchResult(**photo_response(photo, info.get(photo.id)).model_dump())
+                     for photo in matches],
             searched_photos=searched,
             total_matches=total,
             duration_ms=(perf_counter() - started) * 1000,

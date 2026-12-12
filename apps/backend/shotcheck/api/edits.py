@@ -72,6 +72,6 @@ def history(edit_id: str, service: Service) -> HistoryResponse:
 
 
 @router.delete("/edits/{edit_id}", status_code=204)
-def delete_edit(edit_id: str, service: Service) -> Response:
-    service.delete(edit_id)
+def delete_edit(edit_id: str, service: Service, request: Request) -> Response:
+    service.delete(edit_id, request.app.state.renditions)
     return Response(status_code=204)

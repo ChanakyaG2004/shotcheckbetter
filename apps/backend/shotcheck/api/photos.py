@@ -1,17 +1,19 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from shotcheck.schemas.photo import PhotoPage, PhotoResponse
-from shotcheck.services.photo_service import PhotoService
+from shotcheck.services.photo_service import PhotoFilter, PhotoService
 
 router = APIRouter(prefix="/api", tags=["photos"])
 
 
 def photos(request: Request) -> PhotoService:
-    return PhotoService(request.app.state.database, request.app.state.thumbnails)
+    return PhotoService(
+        request.app.state.database, request.app.state.thumbnails, request.app.state.renditions
+    )
 
 
 Service = Annotated[PhotoService, Depends(photos)]
@@ -33,8 +35,13 @@ def list_photos(
     offset: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=200),
     cursor: str | None = Query(None, max_length=8192),
+    min_rating: int = Query(0, ge=0, le=5),
+    flag: Literal["pick", "reject", "unflagged"] | None = None,
+    color_label: Literal["red", "yellow", "green", "blue", "purple", "none"] | None = None,
+    edited: bool | None = None,
 ) -> PhotoPage:
-    return service.list(library_id, offset, limit, cursor)
+    filters = PhotoFilter(min_rating, flag, color_label, edited)
+    return service.list(library_id, offset, limit, cursor, filters)
 
 
 @router.get("/photos/{photo_id}", response_model=PhotoResponse)

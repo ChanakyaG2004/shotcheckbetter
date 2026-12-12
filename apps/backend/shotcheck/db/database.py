@@ -10,6 +10,19 @@ from shotcheck.core.config import Settings
 logger = logging.getLogger(__name__)
 
 
+SCHEMA_VERSION = 2
+# Changes to existing tables, applied in order to databases created by older versions.
+# New tables need no entry: create_all adds them.
+MIGRATIONS: dict[int, list[str]] = {
+    2: [
+        "ALTER TABLE photos ADD COLUMN rating INTEGER NOT NULL DEFAULT 0 "
+        "CHECK (rating >= 0 AND rating <= 5)",
+        "ALTER TABLE photos ADD COLUMN flag VARCHAR(10)",
+        "ALTER TABLE photos ADD COLUMN color_label VARCHAR(10)",
+    ],
+}
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -30,12 +43,20 @@ class Database:
 
         with self.engine.begin() as connection:
             version = connection.exec_driver_sql("PRAGMA user_version").scalar_one()
-            if version not in (0, 1):
+            if version > SCHEMA_VERSION:
                 raise RuntimeError("This database belongs to a newer ShotCheck version.")
+            fresh = not connection.exec_driver_sql(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='photos'"
+            ).first()
+            # New tables (and their indexes) are created at the latest schema.
             Base.metadata.create_all(connection)
-            # create_all only builds indexes for new tables; add ones introduced since v1.
             models.photo_gallery_order.create(connection, checkfirst=True)
-            connection.exec_driver_sql("PRAGMA user_version=1")
+            if not fresh:
+                for target in range(max(version, 1) + 1, SCHEMA_VERSION + 1):
+                    for statement in MIGRATIONS[target]:
+                        connection.exec_driver_sql(statement)
+                    logger.info("Database migrated to schema version %d", target)
+            connection.exec_driver_sql(f"PRAGMA user_version={SCHEMA_VERSION}")
 
     @contextmanager
     def session(self) -> Iterator[Session]:

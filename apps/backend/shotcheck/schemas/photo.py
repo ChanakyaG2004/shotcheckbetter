@@ -1,4 +1,9 @@
+from typing import Literal
+
 from pydantic import BaseModel
+
+Flag = Literal["pick", "reject"]
+ColorLabel = Literal["red", "yellow", "green", "blue", "purple"]
 
 
 class PhotoResponse(BaseModel):
@@ -9,6 +14,10 @@ class PhotoResponse(BaseModel):
     height: int
     thumbnail_url: str
     preview_url: str
+    rating: int = 0
+    flag: Flag | None = None
+    color_label: ColorLabel | None = None
+    edited: bool = False
 
 
 class PhotoPage(BaseModel):

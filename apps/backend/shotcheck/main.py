@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from shotcheck import __version__
+from shotcheck.api.catalog import router as catalog_router
 from shotcheck.api.develop import router as develop_router
 from shotcheck.api.edits import router as edits_router
 from shotcheck.api.health import router as health_router
@@ -49,6 +50,8 @@ def create_app(
         app.state.thumbnails = ThumbnailService(config)
         app.state.vectors = VectorCache()
         app.state.develop = DevelopSourceService(config)
+        app.state.renditions = config.data_dir / "renditions"
+        app.state.renditions.mkdir(parents=True, exist_ok=True)
         app.state.embeddings = embeddings or OpenClipEmbeddingService(config)
         app.state.indexing = IndexingService(
             database, app.state.thumbnails, app.state.embeddings, config.batch_size,
@@ -88,6 +91,7 @@ def create_app(
     app.include_router(edits_router)
     app.include_router(develop_router)
     app.include_router(presets_router)
+    app.include_router(catalog_router)
 
     @app.exception_handler(AppError)
     async def app_error(_request: Request, exc: AppError) -> JSONResponse:
