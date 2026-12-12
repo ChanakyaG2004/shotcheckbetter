@@ -1,0 +1,104 @@
+from pathlib import Path
+
+from conftest import FakeEmbeddings
+from fastapi.testclient import TestClient
+from PIL import Image
+from test_improvements import add_library, reindex
+
+from shotcheck.core.config import Settings
+from shotcheck.main import create_app
+
+
+def setup(tmp_path: Path, client: TestClient) -> str:
+    folder = tmp_path / "photos"
+    folder.mkdir(exist_ok=True)
+    Image.new("RGB", (40, 30), "red").save(folder / "photo.png")
+    library_id = add_library(client, folder)
+    reindex(client, library_id)
+    return client.get(f"/api/libraries/{library_id}/photos").json()["items"][0]["id"]
+
+
+def settings(**basic: float) -> dict:
+    return {"version": 1, "basic": basic, "crop": {}}
+
+
+def save(client: TestClient, edit: dict, label: str, **basic: float) -> dict:
+    response = client.put(f"/api/edits/{edit['id']}", json={
+        "settings": settings(**basic), "label": label, "base_revision": edit["revision"],
+    })
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_edit_history_undo_redo_and_branching(tmp_path: Path) -> None:
+    app = create_app(Settings(data_dir=tmp_path / "state"), FakeEmbeddings())
+    with TestClient(app) as client:
+        photo_id = setup(tmp_path, client)
+        assert client.get(f"/api/photos/{photo_id}/edits").json() == []
+        edit = client.post(f"/api/photos/{photo_id}/edits", json={}).json()
+        assert (edit["name"], edit["revision"], edit["label"]) == ("Edit 1", 0, "Original")
+        assert edit["settings"]["basic"]["exposure"] == 0
+        assert not edit["can_undo"] and not edit["can_redo"]
+
+        edit = save(client, edit, "Exposure +0.50", exposure=0.5)
+        edit = save(client, edit, "Contrast +20", exposure=0.5, contrast=20)
+        assert (edit["revision"], edit["can_undo"]) == (2, True)
+        unchanged = save(client, edit, "No-op", exposure=0.5, contrast=20)
+        assert unchanged["revision"] == 2  # identical settings add no history
+
+        edit = client.post(f"/api/edits/{edit['id']}/undo").json()
+        assert edit["settings"]["basic"] == {**edit["settings"]["basic"], "contrast": 0}
+        assert (edit["revision"], edit["can_redo"], edit["label"]) == (1, True, "Exposure +0.50")
+        edit = client.post(f"/api/edits/{edit['id']}/redo").json()
+        assert edit["settings"]["basic"]["contrast"] == 20
+
+        edit = client.post(f"/api/edits/{edit['id']}/undo").json()
+        edit = save(client, edit, "Shadows +30", exposure=0.5, shadows=30)
+        history = client.get(f"/api/edits/{edit['id']}/history").json()
+        assert [e["label"] for e in history["entries"]] == [
+            "Original", "Exposure +0.50", "Shadows +30"]  # redo branch discarded
+        assert history["current"] == 2 and not edit["can_redo"]
+        assert client.post(f"/api/edits/{edit['id']}/redo").status_code == 409
+
+        stale = client.put(f"/api/edits/{edit['id']}", json={
+            "settings": settings(exposure=1), "label": "Stale", "base_revision": 1})
+        assert stale.status_code == 409
+
+    with TestClient(create_app(Settings(data_dir=tmp_path / "state"), FakeEmbeddings())) as client:
+        restored = client.get(f"/api/edits/{edit['id']}").json()
+        assert restored["revision"] == 2 and restored["settings"]["basic"]["shadows"] == 30
+
+
+def test_virtual_copies_validation_and_cascade(tmp_path: Path) -> None:
+    with TestClient(create_app(Settings(data_dir=tmp_path / "state"), FakeEmbeddings())) as client:
+        photo_id = setup(tmp_path, client)
+        first = client.post(f"/api/photos/{photo_id}/edits", json={}).json()
+        first = save(client, first, "Warmer", temperature=25)
+        copy = client.post(
+            f"/api/photos/{photo_id}/edits", json={"copy_from": first["id"], "name": "B&W try"}
+        ).json()
+        assert copy["name"] == "B&W try" and copy["revision"] == 0
+        assert copy["settings"]["basic"]["temperature"] == 25
+        assert copy["label"] == "Copied from Edit 1"
+        assert len(client.get(f"/api/photos/{photo_id}/edits").json()) == 2
+
+        bad = [
+            settings(exposure=9),  # out of range
+            {"version": 1, "basic": {"glow": 5}, "crop": {}},  # unknown field
+            {"version": 1, "basic": {}, "crop": {"left": 0.6, "right": 0.6}},  # no area
+            {"version": 2, "basic": {}, "crop": {}},  # unknown schema version
+        ]
+        for body in bad:
+            response = client.put(f"/api/edits/{first['id']}", json={
+                "settings": body, "label": "x", "base_revision": first["revision"]})
+            assert response.status_code == 422, body
+
+        renamed = client.patch(f"/api/edits/{copy['id']}", json={"name": "Moody"}).json()
+        assert renamed["name"] == "Moody"
+        assert client.delete(f"/api/edits/{copy['id']}").status_code == 204
+        assert client.get(f"/api/edits/{copy['id']}").status_code == 404
+        assert client.post("/api/photos/missing/edits", json={}).status_code == 404
+
+        library_id = client.get("/api/libraries").json()[0]["id"]
+        assert client.delete(f"/api/libraries/{library_id}").status_code == 204
+        assert client.get(f"/api/edits/{first['id']}").status_code == 404

@@ -10,6 +10,7 @@ from sqlalchemy import (
     Index,
     LargeBinary,
     String,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -145,4 +146,36 @@ class Embedding(Base):
     model_version: Mapped[str] = mapped_column(String(100))
     dimensions: Mapped[int]
     embedding: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Edit(Base):
+    """A non-destructive edit of a photo. Several edits of one photo are virtual copies."""
+
+    __tablename__ = "edits"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    photo_id: Mapped[str] = mapped_column(ForeignKey("photos.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    revision: Mapped[int] = mapped_column(default=0)  # current position in the history
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class EditRevision(Base):
+    """A full snapshot of an edit's settings; the ordered revisions are its history."""
+
+    __tablename__ = "edit_revisions"
+    __table_args__ = (
+        UniqueConstraint("edit_id", "revision"),
+        CheckConstraint("revision >= 0"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    edit_id: Mapped[str] = mapped_column(ForeignKey("edits.id", ondelete="CASCADE"), index=True)
+    revision: Mapped[int]
+    label: Mapped[str] = mapped_column(String(200))
+    settings: Mapped[str] = mapped_column(Text)  # EditSettings JSON
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -4,4 +4,6 @@ from shotcheck.services.library_service import LibraryService
 
 
 def libraries(request: Request) -> LibraryService:
-    return LibraryService(request.app.state.database, request.app.state.thumbnails)
+    return LibraryService(
+        request.app.state.database, request.app.state.thumbnails, request.app.state.develop
+    )

@@ -2,6 +2,7 @@ import logging
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from time import perf_counter
+from typing import TYPE_CHECKING
 
 from PIL import Image
 from sqlalchemy import delete, select
@@ -29,6 +30,9 @@ from shotcheck.services.thumbnail_service import ThumbnailService
 
 logger = logging.getLogger(__name__)
 
+if TYPE_CHECKING:
+    from shotcheck.services.develop_source import DevelopSourceService
+
 
 class IndexingService:
     """One local worker. Durable job records, short transactions, cooperative cancellation."""
@@ -39,8 +43,10 @@ class IndexingService:
         thumbnails: ThumbnailService,
         embeddings: EmbeddingService,
         batch_size: int,
+        develop: "DevelopSourceService | None" = None,
     ):
         self.database = database
+        self.develop = develop
         self.pipeline = IndexingPipeline(database, thumbnails, embeddings)
         self.batch_size = batch_size
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="shotcheck-index")
@@ -181,6 +187,8 @@ class IndexingService:
                 assert job is not None
                 job.deleted_files = len(plan.deleted_ids)
             self.pipeline.thumbnails.cleanup(self.database, library_id)
+            if self.develop is not None:
+                self.develop.cleanup(self.database, library_id)
             self._finish(job_id, JobStatus.COMPLETED, started)
         except ScanCancelled:
             self._finish(job_id, JobStatus.CANCELLED, started)

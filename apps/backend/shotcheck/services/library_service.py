@@ -15,6 +15,7 @@ from shotcheck.schemas.library import LibraryCreate, LibraryResponse, LibraryUpd
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
+    from shotcheck.services.develop_source import DevelopSourceService
     from shotcheck.services.thumbnail_service import ThumbnailService
 
 
@@ -35,9 +36,15 @@ def validate_folder(raw: str) -> Path:
 
 
 class LibraryService:
-    def __init__(self, database: Database, thumbnails: "ThumbnailService"):
+    def __init__(
+        self,
+        database: Database,
+        thumbnails: "ThumbnailService",
+        develop: "DevelopSourceService | None" = None,
+    ):
         self.database = database
         self.thumbnails = thumbnails
+        self.develop = develop
 
     def create(self, data: LibraryCreate) -> LibraryResponse:
         path = validate_folder(data.folder_path)
@@ -100,6 +107,8 @@ class LibraryService:
             session.delete(library)
         logger.info("Library removed: %s", library_id)
         self.thumbnails.cleanup(self.database, library_id)
+        if self.develop is not None:
+            self.develop.cleanup(self.database, library_id)
 
     @staticmethod
     def _response(session: Session, library: Library) -> LibraryResponse:
