@@ -7,6 +7,8 @@ import { Filmstrip } from '../components/develop/Filmstrip';
 import { GroupsDialog } from '../components/develop/GroupsDialog';
 import { HistogramView } from '../components/develop/HistogramView';
 import { HistoryPanel } from '../components/develop/HistoryPanel';
+import { MaskOverlay, type BrushOptions, type Creation, type ObjectPrompt } from '../components/develop/MaskOverlay';
+import { MasksPanel, type AiSelection } from '../components/develop/MasksPanel';
 import { Panel } from '../components/develop/Panel';
 import { PresetsPanel } from '../components/develop/PresetsPanel';
 import { Slider } from '../components/develop/Slider';
@@ -20,10 +22,11 @@ import { renderRendition, uploadRendition } from '../develop/rendition';
 import { catalogEvents, setCulling, type CullingPatch } from '../services/catalog';
 import { CullingControls } from '../components/Culling';
 import { sourceCoordinate } from '../develop/geometry';
+import { addComponent, addLayer, duplicateLayer, newLayerId, removeComponent, removeLayer, type ComponentMode } from '../develop/maskEdit';
 import { applyPreset, BUILT_IN_PRESETS, pickGroups, type Preset, type SettingsGroup } from '../develop/presets';
 import type { DevelopRenderer, Histogram } from '../develop/renderer';
 import {
-  constrainCrop, DEFAULT_COLOR_GRADING, DEFAULT_COLOR_MIXER, DEFAULT_CROP, DEFAULT_DETAIL, DEFAULT_EFFECTS, DEFAULT_SETTINGS,
+  component, constrainCrop, DEFAULT_COLOR_GRADING, DEFAULT_COLOR_MIXER, DEFAULT_CROP, DEFAULT_DETAIL, DEFAULT_EFFECTS, DEFAULT_SETTINGS,
   formatValue, GRAIN, NOISE, PRESENCE, readSlider, SHARPENING, TONE, VIGNETTE, WHITE_BALANCE, writeSlider,
   type EditSettings, type SliderSpec,
 } from '../develop/settings';
@@ -37,6 +40,7 @@ const ASPECTS: { label: string; value: string }[] = [
   { label: '5 : 7', value: '0.7142857' }, { label: '2 : 3', value: '0.6666667' }, { label: '3 : 4', value: '0.75' }, { label: '9 : 16', value: '0.5625' },
 ];
 const ZOOMS: { label: string; value: string }[] = [{ label: 'Fit', value: 'fit' }, { label: '50%', value: '0.5' }, { label: '100%', value: '1' }, { label: '200%', value: '2' }, { label: '400%', value: '4' }];
+interface Selection { asset: string; coverage: number; labels: string[] }
 interface UserPreset { id: string; name: string; groups: SettingsGroup[]; settings: EditSettings }
 
 export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Photo; photos: Photo[]; onNavigate: (photo: Photo) => void; onBack: () => void }) {
@@ -61,6 +65,16 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
   const [exportOptions, setExportOptions] = useState<ExportOptions>(DEFAULT_EXPORT);
   const [exportStatus, setExportStatus] = useState('');
   const [exporting, setExporting] = useState(false);
+  // Masking: the selected layer / component, the active creation tool, and brush settings.
+  const [maskLayer, setMaskLayer] = useState<string | null>(null);
+  const [maskComponent, setMaskComponent] = useState<number | null>(null);
+  const [creation, setCreation] = useState<Creation | null>(null);
+  const [brush, setBrush] = useState<BrushOptions>({ size: 0.03, feather: 50, flow: 100, erase: false });
+  const [maskOverlay, setMaskOverlay] = useState(false);
+  const [maskInteracting, setMaskInteracting] = useState(false);
+  const [maskWorking, setMaskWorking] = useState('');
+  const [aiStatus, setAiStatus] = useState<{ segment: boolean; describe: boolean } | null>(null);
+  useEffect(() => { request<{ segment: boolean; describe: boolean }>('/api/masks/status').then(setAiStatus).catch(() => {}); }, []);
   const onError = useCallback((message: string) => setProblem(message), []);
   const onRenderer = useCallback((r: DevelopRenderer | null) => { renderer.current = r; }, []);
   useEffect(() => settingsClipboard.subscribe(() => setClipboard(settingsClipboard.get())), []);
@@ -114,6 +128,47 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
     void commit(update, label);
   }, [edit, commit]);
 
+  const selectMask = useCallback((layer: string | null, index: number | null) => { setMaskLayer(layer); setMaskComponent(index); }, []);
+  // Drop a stale selection (undo, reset, another version).
+  useEffect(() => {
+    const layer = draft.masks.find(l => l.id === maskLayer);
+    if (maskLayer && !layer) selectMask(null, null);
+    else if (layer && maskComponent !== null && maskComponent >= layer.components.length) setMaskComponent(null);
+  }, [draft.masks, maskLayer, maskComponent, selectMask]);
+
+  /** Put an AI selection into a new mask, or add / subtract it from the selected one. */
+  async function aiSelect(kind: AiSelection | 'segment', target: 'new' | ComponentMode, body: object, label: string) {
+    setCreation(null);
+    setMaskWorking(kind === 'subject' ? 'Selecting subject…' : kind === 'sky' ? 'Selecting sky…' : kind === 'describe' ? `Finding “${label}”…` : 'Selecting object…');
+    setProblem('');
+    try {
+      // The first selection loads the models, which can take a while.
+      const result = await request<Selection>(`/api/photos/${photo.id}/masks/${kind}`, { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(180000) });
+      const name = kind === 'subject' ? 'Subject' : kind === 'sky' ? 'Sky' : kind === 'describe' ? label : 'Object';
+      const into = target !== 'new' && maskLayer && draftRef.current.masks.some(l => l.id === maskLayer) ? maskLayer : null;
+      const c = component('bitmap', { asset: result.asset, label: kind === 'describe' ? `“${label}”` : name, mode: into ? target as ComponentMode : 'add' });
+      if (into) {
+        const index = draftRef.current.masks.find(l => l.id === into)!.components.length;
+        save(d => addComponent(d, into, c), `${target === 'subtract' ? 'Subtract' : 'Add'} ${name.toLowerCase()}`);
+        selectMask(into, index);
+      } else {
+        const id = newLayerId(draftRef.current.masks);
+        save(d => addLayer(d, c, name).settings, `Mask: ${name}`);
+        selectMask(id, null);
+      }
+      if (result.coverage < 0.001) setStatus('The selection is very small — try a box, or describe it differently.');
+    } catch (e) { setProblem(e instanceof Error ? e.message : 'Selection failed.'); }
+    finally { setMaskWorking(''); }
+  }
+  function objectSelected(prompt: ObjectPrompt) {
+    const target = creation?.mode ?? 'new';
+    void aiSelect('segment', target, prompt, 'Object');
+  }
+  function startTool(tool: Creation['tool']) {
+    setTool('hand'); setCropMode(false);
+    if (maskLayer) setCreation({ tool, mode: 'add' }); else setCreation({ tool, mode: 'new' });
+  }
+
   const presets: Preset[] = useMemo(() => userPresets.map(p => ({ id: p.id, name: p.name, groups: p.groups, patch: pickGroups(p.settings, p.groups) })), [userPresets]);
   const shown = hoverPreset ? applyPreset(draft, hoverPreset) : draft;
   const before = compare === 'off' ? null : { ...DEFAULT_SETTINGS, crop: draft.crop };
@@ -166,11 +221,18 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
       if (command && event.shiftKey && key === 'c') { event.preventDefault(); setDialog('copy'); return; }
       if (command && event.shiftKey && key === 'v') { event.preventDefault(); paste(); return; }
       if (command) return;
+      if (event.key === 'Escape' && (creation || maskLayer)) { if (creation) setCreation(null); else selectMask(null, null); return; }
+      if (key === 'o' && maskLayer) { setMaskOverlay(v => !v); return; }
+      if (key === 'k') { startTool('brush'); return; }
+      if (key === 'm') { startTool(event.shiftKey ? 'radial' : 'linear'); return; }
+      if (creation?.tool === 'brush' && (event.key === '[' || event.key === ']')) {
+        setBrush(b => ({ ...b, size: Math.min(0.5, Math.max(0.001, b.size * (event.key === ']' ? 1.15 : 1 / 1.15))) })); return;
+      }
       if (event.key === '\\') { event.preventDefault(); setCompare(c => c === 'toggle' ? 'off' : 'toggle'); }
       else if (key === 'y') setCompare(c => c === 'split' ? 'off' : 'split');
       else if (key === 'j') setClipWarning(v => !v);
       else if (key === 'z') setZoom(z => z === 'fit' ? 1 : 'fit');
-      else if (key === 'r') setCropMode(v => !v);
+      else if (key === 'r') { setCreation(null); setCropMode(v => !v); }
       else if (key === 'w') setTool(t => t === 'eyedropper' ? 'hand' : 'eyedropper');
       else if (event.key === 'Escape') { setCropMode(false); setTool('hand'); }
       else if (!inRange && ['0', '1', '2', '3', '4', '5'].includes(event.key)) cull({ rating: Number(event.key) });
@@ -252,14 +314,40 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
       <div className="develop-centre">
         <DevelopCanvas source={source} fullSize={{ width: photo.width, height: photo.height }} settings={shown} before={before} split={compare === 'split'}
           cropMode={cropMode} clipWarning={clipWarning} zoom={zoom} tool={tool} onZoom={setZoom} onNeedFullResolution={needFull} busy={exporting}
-          onPick={pick} onRenderer={onRenderer} onHistogram={setHistogram} onError={onError}>
-          {cropMode && <CropOverlay crop={draft.crop} aspect={aspectValue} source={{ width: photo.width, height: photo.height }}
-            onChange={crop => setDraft(d => ({ ...d, crop }))} onCommit={crop => save(d => ({ ...d, crop }), 'Crop')} />}
+          onPick={pick} onRenderer={onRenderer} onHistogram={setHistogram} onError={onError}
+          showMask={maskLayer && (maskOverlay || maskInteracting) ? maskLayer : null} maskInteractive={maskInteracting}>
+          {view => cropMode
+            ? <CropOverlay crop={draft.crop} aspect={aspectValue} source={{ width: photo.width, height: photo.height }}
+                onChange={crop => setDraft(d => ({ ...d, crop }))} onCommit={crop => save(d => ({ ...d, crop }), 'Crop')} />
+            : compare === 'off' && !hoverPreset && (creation || maskLayer) ? <MaskOverlay view={view} fullSize={{ width: photo.width, height: photo.height }}
+                settings={draft} latest={() => draftRef.current} layerId={maskLayer} componentIndex={maskComponent} creation={creation} brush={brush}
+                onLive={next => setDraft(() => next)} onCommit={label => save(d => d, label)}
+                onPlaced={(layer, index) => {
+                  selectMask(layer, index);
+                  setCreation(c => c && (c.tool === 'brush' ? { ...c, mode: c.mode === 'new' ? 'add' : c.mode } : null));
+                }}
+                onObject={objectSelected} onInteracting={setMaskInteracting} onBrushSize={size => setBrush(b => ({ ...b, size }))} />
+            : null}
         </DevelopCanvas>
         <Filmstrip photos={photos} current={photo.id} onSelect={onNavigate} />
       </div>
       <aside className="develop-panel" aria-label="Adjustments">
         <HistogramView histogram={histogram} />
+        <Panel title={`Masks${draft.masks.length ? ` (${draft.masks.length})` : ''}`} onReset={() => { setCreation(null); selectMask(null, null); resetGroup('masks', [], 'Delete all masks'); }} canReset={draft.masks.length > 0}>
+          <MasksPanel settings={draft} layerId={maskLayer} componentIndex={maskComponent} creation={creation} brush={brush} overlay={maskOverlay}
+            working={maskWorking} aiAvailable={aiStatus ? aiStatus.describe : null}
+            onSelect={selectMask} onCreation={c => { if (c) { setTool('hand'); setCropMode(false); } setCreation(c); }} onBrush={setBrush} onOverlay={setMaskOverlay}
+            onAi={(kind, target, text) => void aiSelect(kind, target, kind === 'describe' ? { text } : {}, text ?? kind)}
+            onLive={update => setDraft(update)} onCommit={(update, label) => save(update, label)}
+            onRemoveLayer={id => { selectMask(null, null); setCreation(null); save(d => removeLayer(d, id), 'Delete mask'); }}
+            onDuplicateLayer={id => { const { id: copy } = duplicateLayer(draftRef.current, id); if (copy) { save(d => duplicateLayer(d, id).settings, 'Duplicate mask'); selectMask(copy, null); } }}
+            onRemoveComponent={(id, index) => {
+              const layer = draftRef.current.masks.find(l => l.id === id);
+              setMaskComponent(null);
+              if (layer && layer.components.length <= 1) { selectMask(null, null); save(d => removeLayer(d, id), 'Delete mask'); }
+              else save(d => removeComponent(d, id, index), 'Remove from mask');
+            }} />
+        </Panel>
         <Panel title="Basic" onReset={() => save(d => ({ ...d, basic: { ...DEFAULT_SETTINGS.basic } }), 'Reset basic')}
           canReset={JSON.stringify(draft.basic) !== JSON.stringify(DEFAULT_SETTINGS.basic)}
           actions={<button className="panel-action" onClick={auto} title="Set tone automatically">Auto</button>}>

@@ -215,6 +215,46 @@ progress { width: 100%; height: 8px; accent-color: var(--hover-border); margin: 
 .crop-handle.se { left: 100%; top: 100%; cursor: nwse-resize; } .crop-handle.s { left: 50%; top: 100%; cursor: ns-resize; }
 .crop-handle.sw { left: 0; top: 100%; cursor: nesw-resize; } .crop-handle.w { left: 0; top: 50%; cursor: ew-resize; }
 .crop-size { position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); background: rgb(0 0 0 / .6); color: #fff; font-size: 11px; padding: 2px 8px; border-radius: 10px; pointer-events: none; white-space: nowrap; }
+/* ---- Masks ---- */
+.mask-overlay { position: absolute; inset: 0; overflow: hidden; touch-action: none; pointer-events: none; }
+.mask-overlay.capturing { pointer-events: auto; }
+.mask-overlay svg { position: absolute; inset: 0; overflow: visible; }
+.mask-guide { fill: none; stroke: #fff; stroke-width: 1.5; filter: drop-shadow(0 0 1px rgb(0 0 0 / .8)); }
+.mask-guide.dashed { stroke-dasharray: 5 4; stroke-width: 1; }
+.mask-handle { fill: #fff; stroke: rgb(0 0 0 / .55); stroke-width: 1; pointer-events: all; cursor: grab; }
+.mask-handle.center, .mask-handle.mid { fill: var(--accent); stroke: #fff; stroke-width: 2; cursor: move; }
+.mask-handle.rotate { cursor: alias; }
+.mask-box { fill: rgb(255 255 255 / .08); stroke: #fff; stroke-width: 1.5; stroke-dasharray: 6 4; }
+.brush-cursor circle { fill: none; stroke: #fff; stroke-width: 1.2; filter: drop-shadow(0 0 1px rgb(0 0 0 / .9)); }
+.brush-cursor circle.inner { stroke-dasharray: 3 3; stroke-width: 1; }
+.brush-cursor line { stroke: #fff; stroke-width: 1.5; }
+.masks { display: grid; gap: 8px; }
+.mask-create { display: flex; flex-wrap: wrap; gap: 5px; }
+.mask-create .tool.ai::before { content: "✦ "; color: var(--brand-dot); }
+.mask-describe { display: flex; gap: 6px; }
+.mask-describe input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; font-size: 12px; }
+.mask-describe button { padding: 4px 10px; font-size: 12px; }
+.mask-layers, .mask-components { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.mask-layers li, .mask-components li { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border-radius: 5px; border: 1px solid transparent; }
+.mask-layers li.selected, .mask-components li.selected { background: var(--hover-bg); border-color: var(--panel-border); }
+.mask-components { margin-left: 18px; }
+.mask-name { flex: 1; min-width: 0; text-align: left; border: 0; background: none; padding: 2px 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; }
+.mask-name:hover { background: none; text-decoration: underline; }
+.mask-layers li.selected > .mask-name { font-weight: 600; }
+.mask-rename { flex: 1; min-width: 0; font-size: 12px; padding: 2px 5px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: inherit; }
+.mask-mode { width: 20px; height: 20px; padding: 0; border-radius: 4px; font-size: 13px; line-height: 1; }
+.icon-button { border: 0; background: none; padding: 2px 4px; font-size: 12px; color: var(--muted); border-radius: 4px; }
+.icon-button:hover:not(:disabled) { color: var(--text); background: var(--hover-bg); }
+.mask-combine { display: flex; gap: 6px; }
+.mask-combine select { flex: 1; font-size: 12px; padding: 3px 5px; }
+.mask-options { display: flex; gap: 14px; flex-wrap: wrap; }
+.masks .check { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.masks kbd { font-size: 10px; border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; color: var(--muted); }
+.mask-detail, .brush-options, .mask-adjustments { display: grid; gap: 6px; }
+.mask-adjustments { border-top: 1px solid var(--line); padding-top: 6px; }
+.spinner { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 .groups-dialog { border: 0; border-radius: 10px; padding: 22px; width: min(420px, 92vw); color: var(--text); background: var(--surface); }
 .groups-dialog::backdrop { background: var(--backdrop); }
 .groups-dialog h2 { margin: 0 0 14px; font-size: 17px; }

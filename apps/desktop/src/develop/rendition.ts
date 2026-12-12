@@ -3,6 +3,7 @@ import { catalogEvents } from '../services/catalog';
 import { croppedSize, DevelopRenderer } from './renderer';
 import { normalise, type EditSettings } from './settings';
 import { loadSource } from './source';
+import { loadMaskBitmaps } from './maskAssets';
 
 const PREVIEW_EDGE = 1600, THUMB_EDGE = 512;
 
@@ -58,7 +59,9 @@ export function startRenditionWorker(isPaused: () => boolean): () => void {
           const source = await loadSource(item.photo_id, 'proxy');
           renderer ??= new DevelopRenderer(new OffscreenCanvas(1, 1));
           renderer.setSource(source);
-          await uploadRendition(edit.id, edit.revision, await renderRendition(renderer, normalise(edit.settings)));
+          const settings = normalise(edit.settings);
+          renderer.setMasks(settings.masks, await loadMaskBitmaps(settings.masks));
+          await uploadRendition(edit.id, edit.revision, await renderRendition(renderer, settings));
         }
         if (stale.length) { catalogEvents.emit(); delay = 500; }
       }

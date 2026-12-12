@@ -40,6 +40,14 @@ uniform float uLumaNoise, uColorNoise;
 uniform float uVignetteAmount, uVignetteMidpoint, uVignetteRoundness, uVignetteFeather, uVignetteHighlights;
 uniform float uGrainAmount, uGrainSize, uGrainRoughness;
 uniform bool uClipWarning;
+// Masks: up to 8 layers in a texture array, in source space. Local settings per layer.
+uniform highp sampler2DArray uMasks;
+uniform int uMaskCount;
+uniform int uShowMask;      // layer index to tint red, or -1
+uniform vec4 uLocalA[8];    // exposure (stops), contrast, highlights, shadows   (-1..1 except exposure)
+uniform vec4 uLocalB[8];    // whites, blacks, saturation, clarity
+uniform vec4 uLocalC[8];    // texture, dehaze, sharpness, unused
+uniform vec4 uLocalWB[8];   // white-balance gains (rgb)
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 const float PIVOT = 0.4613; // encoded 18% grey
@@ -92,14 +100,15 @@ vec2 sourceCoord(vec2 o, out vec2 orientedNorm) {
   return p;
 }
 
-vec3 develop(vec3 rgb) { return uWhiteBalance * rgb * exp2(uExposure); }
+vec3 develop(vec3 rgb, vec3 gains, float exposure) { return gains * (uWhiteBalance * rgb) * exp2(exposure); }
 
-float tone(float x) {
-  x += uBlacks * 0.12 * (1.0 - smoothstep(0.0, 0.35, x));
-  x += uShadows * 0.22 * smoothstep(0.0, 0.25, x) * (1.0 - smoothstep(0.25, 0.65, x));
-  x += uHighlights * 0.3 * smoothstep(0.45, 0.8, x) * (x - 0.45);
-  x += uWhites * 0.2 * smoothstep(0.6, 1.05, x);
-  x += uContrast * 0.6 * (x - PIVOT) * (1.0 - clamp(abs(x - PIVOT) / 0.55, 0.0, 1.0));
+// t: contrast, highlights, shadows, whites; b: blacks (effective, i.e. global + masks).
+float tone(float x, vec4 t, float blacks) {
+  x += blacks * 0.12 * (1.0 - smoothstep(0.0, 0.35, x));
+  x += t.z * 0.22 * smoothstep(0.0, 0.25, x) * (1.0 - smoothstep(0.25, 0.65, x));
+  x += t.y * 0.3 * smoothstep(0.45, 0.8, x) * (x - 0.45);
+  x += t.w * 0.2 * smoothstep(0.6, 1.05, x);
+  x += t.x * 0.6 * (x - PIVOT) * (1.0 - clamp(abs(x - PIVOT) / 0.55, 0.0, 1.0));
   return x;
 }
 
@@ -124,9 +133,34 @@ void main() {
   vec2 texel = 1.0 / uSourceSize;
   vec3 rgb = texture(uSource, uv).rgb;
 
+  // Effective settings at this pixel: global + sum of (mask weight × local adjustment).
+  float exposure = uExposure;
+  vec4 toneP = vec4(uContrast, uHighlights, uShadows, uWhites);
+  float blacks = uBlacks, saturation = uSaturation, clarity = uClarity, textureAmt = uTexture, dehaze = uDehaze;
+  float sharpness = 0.0;
+  vec3 gains = vec3(1.0);
+  float shown = 0.0;
+  for (int i = 0; i < 8; i++) {
+    if (i >= uMaskCount) break;
+    float m = texture(uMasks, vec3(uv, float(i))).r;
+    if (i == uShowMask) shown = m;
+    if (m <= 0.0) continue;
+    exposure += m * uLocalA[i].x;
+    toneP += m * vec4(uLocalA[i].yzw, uLocalB[i].x);
+    blacks += m * uLocalB[i].y;
+    saturation += m * uLocalB[i].z;
+    clarity += m * uLocalB[i].w;
+    textureAmt += m * uLocalC[i].x;
+    dehaze += m * uLocalC[i].y;
+    sharpness += m * uLocalC[i].z;
+    gains *= mix(vec3(1.0), uLocalWB[i].rgb, m);
+  }
+  float sharpenAmount = max(0.0, uSharpenAmount + sharpness);
+  float soften = max(0.0, -(uSharpenAmount + sharpness)); // negative local sharpness softens
+
   // ---- Noise reduction and sharpening detail (pixel scale, from source neighbours).
   float detail = 0.0, edge = 1.0;
-  if (uLumaNoise > 0.0 || uSharpenAmount > 0.0) {
+  if (uLumaNoise > 0.0 || sharpenAmount > 0.0 || soften > 0.0) {
     float centre = encode(max(luma(rgb), 0.0));
     float sigmaR = mix(0.02, 0.12, uLumaNoise);
     float spacing = max(1.0, uSharpenRadius * 0.6);
@@ -140,7 +174,8 @@ void main() {
       bilateral += n * w; bw += w; blur += e * spatial; gw += spatial;
     }
     if (uLumaNoise > 0.0) rgb = mix(rgb, bilateral / bw, smoothstep(0.0, 0.6, uLumaNoise));
-    if (uSharpenAmount > 0.0) {
+    if (soften > 0.0) rgb = mix(rgb, bilateral / bw, min(1.0, soften));
+    if (sharpenAmount > 0.0) {
       float limit = mix(0.015, 0.25, uSharpenDetail);
       detail = clamp(centre - blur / gw, -limit, limit);
       if (uSharpenMasking > 0.0) {
@@ -157,39 +192,39 @@ void main() {
   }
 
   // ---- Dehaze (large-scale dark channel estimate).
-  if (uDehaze != 0.0) {
+  if (dehaze != 0.0) {
     vec3 hazeSample = textureLod(uSource, uv, 6.0 + uLodScale).rgb;
     float haze = clamp(min(min(hazeSample.r, hazeSample.g), hazeSample.b), 0.0, 0.95);
-    if (uDehaze > 0.0) {
-      float a = uDehaze * 0.9 * haze;
+    if (dehaze > 0.0) {
+      float a = dehaze * 0.9 * haze;
       rgb = max((rgb - vec3(a)) / (1.0 - a), vec3(0.0));
     } else {
-      rgb = mix(rgb, vec3(max(luma(hazeSample), 0.2) * 1.2), -uDehaze * 0.6);
+      rgb = mix(rgb, vec3(max(luma(hazeSample), 0.2) * 1.2), -dehaze * 0.6);
     }
   }
 
-  rgb = develop(rgb);
+  rgb = develop(rgb, gains, exposure);
 
   // ---- Texture (fine) and clarity (mid-scale, midtones) as local contrast in log luminance.
-  if (uTexture != 0.0 || uClarity != 0.0) {
+  if (textureAmt != 0.0 || clarity != 0.0) {
     float l = max(luma(rgb), 1e-5);
     float logL = log2(l + 1e-4), adjusted = logL;
-    if (uTexture != 0.0) {
-      float b = max(luma(develop(textureLod(uSource, uv, 1.5 + uLodScale).rgb)), 1e-5);
-      adjusted += uTexture * 0.45 * (logL - log2(b + 1e-4));
+    if (textureAmt != 0.0) {
+      float b = max(luma(develop(textureLod(uSource, uv, 1.5 + uLodScale).rgb, gains, exposure)), 1e-5);
+      adjusted += textureAmt * 0.45 * (logL - log2(b + 1e-4));
     }
-    if (uClarity != 0.0) {
-      float b = max(luma(develop(textureLod(uSource, uv, 4.5 + uLodScale).rgb)), 1e-5);
+    if (clarity != 0.0) {
+      float b = max(luma(develop(textureLod(uSource, uv, 4.5 + uLodScale).rgb, gains, exposure)), 1e-5);
       float e = encode(min(l, 1.0));
       float midtones = 1.0 - pow(abs(2.0 * e - 1.0), 2.0);
-      adjusted += uClarity * 0.35 * midtones * clamp(logL - log2(b + 1e-4), -2.0, 2.0);
+      adjusted += clarity * 0.35 * midtones * clamp(logL - log2(b + 1e-4), -2.0, 2.0);
     }
     rgb *= exp2(adjusted - logL);
   }
 
   // ---- Basic tone on luminance only (hue preserving).
   float lum = max(luma(rgb), 0.0);
-  float toned = decode(max(tone(encode(lum)), 0.0));
+  float toned = decode(max(tone(encode(lum), toneP, blacks), 0.0));
   rgb = lum > 1e-6 ? rgb * (toned / lum) : vec3(toned);
 
   // ---- Tone curve: composite then per channel, in encoded space.
@@ -200,7 +235,7 @@ void main() {
   }
 
   // ---- Colour: mixer (HSL), grading, vibrance and saturation in Oklab.
-  if (uColorOn) {
+  if (uColorOn || saturation != uSaturation) {
     vec3 lab = toOklab(rgb);
     float chroma = length(lab.yz);
     float hue = degrees(atan(lab.z, lab.y));
@@ -228,7 +263,7 @@ void main() {
     float c2 = length(ab);
     float skin = 1.0 - 0.6 * smoothstep(25.0, 45.0, hue) * (1.0 - smoothstep(70.0, 90.0, hue));
     float vib = uVibrance > 0.0 ? uVibrance * skin : uVibrance;
-    float scale = (1.0 + uSaturation) * (1.0 + vib * (1.0 - smoothstep(0.0, 0.2, c2)));
+    float scale = (1.0 + saturation) * (1.0 + vib * (1.0 - smoothstep(0.0, 0.2, c2)));
     lab.yz = ab * max(scale, 0.0);
     rgb = fromOklab(lab);
   }
@@ -236,7 +271,7 @@ void main() {
   vec3 e = encode3(clamp(rgb, 0.0, 1.0));
 
   // ---- Sharpening: add the source's local luminance detail to the result.
-  if (uSharpenAmount > 0.0) e += detail * uSharpenAmount * 1.6 * edge;
+  if (sharpenAmount > 0.0) e += detail * sharpenAmount * 1.6 * edge;
 
   // ---- Post-crop vignette (in the crop's own coordinates).
   if (uVignetteAmount != 0.0) {
@@ -266,6 +301,7 @@ void main() {
   }
 
   e = clamp(e, 0.0, 1.0);
+  if (uShowMask >= 0) e = mix(e, vec3(0.95, 0.15, 0.2), shown * 0.55); // mask overlay
   if (uClipWarning) {
     if (all(greaterThanEqual(e, vec3(0.999)))) e = vec3(1.0, 0.1, 0.1);
     else if (all(lessThanEqual(e, vec3(0.001)))) e = vec3(0.1, 0.35, 1.0);

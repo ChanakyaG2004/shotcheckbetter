@@ -206,6 +206,52 @@ try {
   const tiffMatch = compare(preview, tiffPng, 320);
   assert.ok(tiffMatch.mean < 2 && Math.abs(tiffMatch.ratio - 1) < 0.03, `TIFF differs from preview: ${JSON.stringify(tiffMatch)}`);
   await page.locator('.export-form select').first().selectOption('jpeg');
+  // Masks: a radial mask changes only its area; preview = export with masks; brush; AI subject.
+  const regionLevels = file => JSON.parse(execFileSync(python, ['-c', [
+    'import sys, json, numpy as np', 'from PIL import Image',
+    'a = np.asarray(Image.open(sys.argv[1]).convert("L"), np.float64); h, w = a.shape',
+    'print(json.dumps({"centre": a[int(h*.45):int(h*.55), int(w*.45):int(w*.55)].mean(), "corner": a[:int(h*.08), :int(w*.08)].mean()}))',
+  ].join('\n'), file]).toString());
+  const unmasked = regionLevels(await grab());
+  const createMask = name => page.getByRole('group', { name: 'Create new mask' }).getByRole('button', { name: new RegExp(`${name}$`) });
+  await createMask('Radial').click();
+  const area = await page.getByTestId('mask-overlay').boundingBox();
+  const cx = area.x + area.width / 2, cy = area.y + area.height / 2;
+  await page.mouse.move(cx, cy); await page.mouse.down();
+  await page.mouse.move(cx + area.width * 0.12, cy, { steps: 6 }); await page.mouse.up();
+  await expect(page.locator('.history button.current')).toHaveText('Radial gradient');
+  await page.locator('#mask-exposure').fill('-1');
+  await expect(page.locator('.history button.current')).toHaveText('Radial gradient: Exposure -1.00');
+  await page.waitForTimeout(400);
+  const maskedPreview = await grab();
+  const masked = regionLevels(maskedPreview);
+  assert.ok(masked.centre < unmasked.centre - 15, `radial mask did not darken its centre: ${JSON.stringify([unmasked, masked])}`);
+  assert.ok(Math.abs(masked.corner - unmasked.corner) < 1, `radial mask changed pixels outside it: ${JSON.stringify([unmasked, masked])}`);
+  const maskedExport = path.join(temp, 'dog-masked.jpg');
+  await app.evaluate(({ dialog }, file) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: file }); }, maskedExport);
+  await page.getByRole('button', { name: 'Export photo' }).click();
+  await expect(page.getByText(/Exported to .*dog-masked/)).toBeVisible({ timeout: 90000 });
+  const maskedMatch = compare(maskedPreview, maskedExport, 320);
+  assert.ok(maskedMatch.mean < 2 && Math.abs(maskedMatch.ratio - 1) < 0.03, `masked export differs from preview: ${JSON.stringify(maskedMatch)}`);
+  assert.ok(Math.abs(regionLevels(maskedExport).centre - masked.centre) < 4, 'export lost the local adjustment');
+  await createMask('Brush').click();
+  await page.mouse.move(area.x + area.width * 0.2, area.y + area.height * 0.2); await page.mouse.down();
+  await page.mouse.move(area.x + area.width * 0.35, area.y + area.height * 0.25, { steps: 8 }); await page.mouse.up();
+  await expect(page.locator('.history button.current')).toHaveText('Brush stroke');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.mask-layers li')).toHaveCount(2);
+  await createMask('Subject').click();
+  await expect(page.locator('.history button.current')).toHaveText('Mask: Subject', { timeout: 180000 });
+  await page.locator('#mask-exposure').fill('0.5');
+  await expect(page.locator('.history button.current')).toHaveText('Subject: Exposure 0.50');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await page.keyboard.press('o'); await page.waitForTimeout(500);
+  await page.screenshot({ path: path.join(root, 'artifacts/e2e-masks.png') });
+  await page.keyboard.press('o');
+  const dogEdit = (await api(`/api/photos/${(await api(`/api/libraries/${libraryId}/photos?limit=200`)).items.find(p => p.filename === 'dog.jpg').id}/edits`))[0];
+  const subject = dogEdit.settings.masks.find(m => m.name === 'Subject').components[0];
+  assert.equal(subject.kind, 'bitmap');
+  assert.equal((await fetch(`${connection.baseUrl}/api/mask-assets/${subject.asset}`, { headers: { Authorization: `Bearer ${connection.token}` } })).status, 200);
   // Library: the edited photo's thumbnail becomes a GPU rendition; keyboard culling; filters; collections.
   await page.getByRole('button', { name: '← Library' }).click();
   const dogId = (await api(`/api/libraries/${libraryId}/photos?limit=200`)).items.find(p => p.filename === 'dog.jpg').id;
@@ -244,7 +290,7 @@ try {
   assert.equal((await readFile(path.join(exportDir, 'dog.jpg'), 'utf8')), 'existing file');
   assert.equal(exportedFiles.length, selectedCount + 1);
   await page.getByRole('button', { name: 'Done' }).click();
-  console.log('PASS: offline real-model Electron flow, secure IPC, token enforcement, gallery, preview, semantic/filename ranking, empty states, incremental indexing, restart persistence, HEIC, library rename, settings, develop (GPU identity, exposure, history, preview = export, 16-bit TIFF, originals protected), renditions, culling, filters, collections, batch export, backend shutdown.');
+  console.log('PASS: offline real-model Electron flow, secure IPC, token enforcement, gallery, preview, semantic/filename ranking, empty states, incremental indexing, restart persistence, HEIC, library rename, settings, develop (GPU identity, exposure, history, preview = export, 16-bit TIFF, originals protected), masks (radial local, preview = export, brush, AI subject), renditions, culling, filters, collections, batch export, backend shutdown.');
   assert.ok((await stat(path.join(temp, 'state/shotcheck.sqlite3'))).size > 0);
 } finally {
   if (app) await app.close();

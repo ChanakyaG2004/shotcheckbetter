@@ -143,6 +143,77 @@ class CropSettings(Strict):
         return self
 
 
+# ---- Masks (local adjustments). Geometry is in *source* space: u, v in 0..1 of the
+# unrotated, uncropped photo; sizes are fractions of the photo's long edge, so masks stay
+# attached to the content through crop, straighten, rotate, and flip.
+Unit = Field(ge=0, le=1)
+
+
+class BrushStroke(Strict):
+    points: list[tuple[float, float]] = Field(min_length=1, max_length=5000)
+    size: float = Field(gt=0, le=0.5)  # radius, fraction of the long edge
+    feather: float = Field(default=50, ge=0, le=100)
+    flow: float = Field(default=100, ge=1, le=100)
+    erase: bool = False
+
+    @field_validator("points")
+    @classmethod
+    def in_range(cls, points: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        if any(not (-0.5 <= u <= 1.5 and -0.5 <= v <= 1.5) for u, v in points):
+            raise ValueError("Brush points must lie on or near the photo.")
+        return points
+
+
+class MaskComponent(Strict):
+    kind: Literal["brush", "linear", "radial", "bitmap"]
+    mode: Literal["add", "subtract", "intersect"] = "add"
+    strokes: list[BrushStroke] = Field(default_factory=list, max_length=500)
+    start: tuple[float, float] | None = None  # linear: fully applied at start…
+    end: tuple[float, float] | None = None  # …fading to nothing at end
+    center: tuple[float, float] | None = None  # radial
+    radius_x: float = Field(default=0.2, gt=0, le=2)
+    radius_y: float = Field(default=0.2, gt=0, le=2)
+    angle: float = Field(default=0, ge=-180, le=180)
+    feather: float = Field(default=50, ge=0, le=100)
+    inside: bool = True  # radial: apply inside (True) or outside the ellipse
+    asset: str | None = Field(default=None, pattern=r"^[0-9a-f]{24}$")  # bitmap mask file
+    label: str = Field(default="", max_length=120)  # e.g. "Subject", "Describe: the pole"
+
+    @model_validator(mode="after")
+    def complete(self) -> "MaskComponent":
+        needed = {"linear": ("start", "end"), "radial": ("center",), "bitmap": ("asset",)}
+        for name in needed.get(self.kind, ()):
+            if getattr(self, name) is None:
+                raise ValueError(f"A {self.kind} mask needs {name}.")
+        return self
+
+
+class LocalAdjustments(Strict):
+    exposure: float = slider(-4, 4)
+    contrast: float = slider()
+    highlights: float = slider()
+    shadows: float = slider()
+    whites: float = slider()
+    blacks: float = slider()
+    temperature: float = slider()
+    tint: float = slider()
+    saturation: float = slider()
+    clarity: float = slider()
+    texture: float = slider()
+    dehaze: float = slider()
+    sharpness: float = slider()
+
+
+class MaskLayer(Strict):
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,40}$")
+    name: str = Field(default="Mask", min_length=1, max_length=80)
+    enabled: bool = True
+    invert: bool = False
+    amount: float = Field(default=100, ge=0, le=100)
+    components: list[MaskComponent] = Field(default_factory=list, max_length=50)
+    adjustments: LocalAdjustments = LocalAdjustments()
+
+
 class EditSettings(Strict):
     version: Literal[2] = 2
     basic: BasicSettings = BasicSettings()
@@ -152,6 +223,15 @@ class EditSettings(Strict):
     detail: DetailSettings = DetailSettings()
     effects: EffectsSettings = EffectsSettings()
     crop: CropSettings = CropSettings()
+    masks: list[MaskLayer] = Field(default_factory=list, max_length=8)
+
+    @field_validator("masks")
+    @classmethod
+    def unique_ids(cls, masks: list[MaskLayer]) -> list[MaskLayer]:
+        ids = [mask.id for mask in masks]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Mask ids must be unique.")
+        return masks
 
     @model_validator(mode="before")
     @classmethod

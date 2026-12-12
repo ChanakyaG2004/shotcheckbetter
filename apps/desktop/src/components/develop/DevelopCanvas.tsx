@@ -1,10 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { croppedSize, DevelopRenderer, type Histogram } from '../../develop/renderer';
+import { loadMaskBitmaps } from '../../develop/maskAssets';
+import { bitmapAssets, type Bitmap } from '../../develop/masks';
 import type { EditSettings } from '../../develop/settings';
 import type { DevelopSource } from '../../develop/source';
 
 export type Zoom = 'fit' | number; // number: device pixels per full-resolution pixel (1 = 100%)
 export type Tool = 'hand' | 'eyedropper';
+/** What an overlay needs to map the screen to the photo: the visible crop region (0..1),
+ * the canvas's css size, and css px per full-resolution pixel. */
+export interface CanvasView { tile: [number, number, number, number]; display: { width: number; height: number }; scale: number }
 
 interface Props {
   source: DevelopSource | null;
@@ -23,11 +28,13 @@ interface Props {
   onHistogram: (histogram: Histogram) => void;
   onError: (message: string) => void;
   busy?: boolean; // an export is using the GPU: skip histogram readbacks (they stall on the GPU)
-  children?: ReactNode;
+  showMask?: string | null;  // mask layer id to show as a red overlay
+  maskInteractive?: boolean; // a mask is being dragged: compose at lower resolution
+  children?: ReactNode | ((view: CanvasView) => ReactNode);
 }
 
 export function DevelopCanvas(props: Props) {
-  const { source, fullSize, settings, before, split, cropMode, clipWarning, zoom, tool, onZoom, onNeedFullResolution, onPick, onRenderer, onHistogram, onError, busy, children } = props;
+  const { source, fullSize, settings, before, split, cropMode, clipWarning, zoom, tool, onZoom, onNeedFullResolution, onPick, onRenderer, onHistogram, onError, busy, showMask, maskInteractive, children } = props;
   const container = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const renderer = useRef<DevelopRenderer | null>(null);
@@ -35,6 +42,7 @@ export function DevelopCanvas(props: Props) {
   const [loaded, setLoaded] = useState(0);
   const [centre, setCentre] = useState({ x: 0.5, y: 0.5 });
   const lastHistogram = useRef(0);
+  const [bitmaps, setBitmaps] = useState<Map<string, Bitmap>>(new Map());
   const pan = useRef<{ x: number; y: number; start: { x: number; y: number }; moved: boolean } | null>(null);
 
   useLayoutEffect(() => {
@@ -57,6 +65,15 @@ export function DevelopCanvas(props: Props) {
     try { renderer.current.setSource(source); setLoaded(n => n + 1); }
     catch (e) { onError(e instanceof Error ? e.message : 'Could not load the photo onto the GPU.'); }
   }, [source, onError]);
+
+  // AI selections are stored as mask images; fetch them once they are referenced.
+  const assetKey = bitmapAssets(settings.masks).join(',');
+  useEffect(() => {
+    if (!assetKey) return;
+    let live = true;
+    loadMaskBitmaps(settings.masks).then(map => { if (live) setBitmaps(map); }).catch(e => onError(e instanceof Error ? e.message : 'A mask could not be loaded.'));
+    return () => { live = false; };
+  }, [assetKey]);
 
   const shown = before && !split ? before : settings;
   const effectiveZoom: Zoom = cropMode ? 'fit' : zoom;
@@ -97,9 +114,12 @@ export function DevelopCanvas(props: Props) {
       } else {
         width = Math.max(1, Math.round(display.width * ratio)); height = Math.max(1, Math.round(display.height * ratio));
       }
+      // Masks belong to the edit; "before" draws without them (matched by layer id in the renderer).
+      active.setMasks(settings.masks, bitmaps, maskInteractive ? 1024 : 2048);
+      const maskIndex = showMask && shown === settings ? active.maskIndex(showMask) : -1;
       // One draw: the edit, the "before" (toggle), or both halves (split).
       active.render(shown, width, height,
-        { ignoreCrop: cropMode, clipWarning: clipWarning && shown === settings, tile, before: split && before ? before : undefined });
+        { ignoreCrop: cropMode, clipWarning: clipWarning && shown === settings, tile, before: split && before ? before : undefined, showMask: maskIndex });
       const now = performance.now();
       if (!busy && now - lastHistogram.current > 120) { lastHistogram.current = now; onHistogram(active.histogram(shown)); }
     });
@@ -151,7 +171,7 @@ export function DevelopCanvas(props: Props) {
       <canvas ref={canvas} data-testid="develop-canvas" role="img" aria-label={before && !split ? 'Photo before edits' : 'Edited photo'}
         style={{ width: display.width, height: display.height, cursor }} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} />
       {split && before && <div className="split-labels" aria-hidden="true"><span>Before</span><span>After</span></div>}
-      {children}
+      {typeof children === 'function' ? children({ tile, display, scale: display.width / (frame.width * (tile[2] - tile[0])) }) : children}
     </div>
     {!source && <p className="muted develop-loading" role="status">Loading photo…</p>}
   </div>;

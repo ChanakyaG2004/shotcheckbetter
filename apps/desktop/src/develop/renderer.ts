@@ -1,11 +1,12 @@
-import { halfToFloat, whiteBalanceMatrix, type Mat3 } from './color';
+import { apply, halfToFloat, whiteBalanceMatrix, type Mat3 } from './color';
 import { buildCurveLut, curveIsIdentity, LUT_SIZE } from './curve';
 import { COPY_FRAGMENT, FRAGMENT, VERTEX } from './shaders';
 import type { DevelopSource } from './source';
-import { BANDS, DEFAULT_BASIC, DEFAULT_COLOR_GRADING, DEFAULT_COLOR_MIXER, orientedSize, type EditSettings, type GradeWheel } from './settings';
+import { composeLayer, gridSize, type Bitmap } from './masks';
+import { BANDS, DEFAULT_BASIC, MAX_MASKS, type MaskLayer, DEFAULT_COLOR_GRADING, DEFAULT_COLOR_MIXER, orientedSize, type EditSettings, type GradeWheel } from './settings';
 
 export interface Histogram { red: Uint32Array; green: Uint32Array; blue: Uint32Array; luma: Uint32Array; clippedHighlights: number; clippedShadows: number }
-export interface RenderOptions { ignoreCrop?: boolean; clipWarning?: boolean; tile?: [number, number, number, number]; before?: EditSettings }
+export interface RenderOptions { ignoreCrop?: boolean; clipWarning?: boolean; tile?: [number, number, number, number]; before?: EditSettings; showMask?: number }
 
 function compile(gl: WebGL2RenderingContext, type: number, text: string): WebGLShader {
   const shader = gl.createShader(type);
@@ -43,6 +44,11 @@ export class DevelopRenderer {
   private samples: { width: number; height: number; rgb: Float32Array } | null = null; // small grid for the eyedropper
   private copyProgram: WebGLProgram | null = null;
   private loaded: DevelopSource | null = null;
+  private maskTexture: WebGLTexture | null = null;
+  private maskShape = '';
+  private maskSlots: string[] = [];
+  private maskCache = new Map<string, Uint8Array>();
+  private maskLayers: MaskLayer[] = [];
   source: { width: number; height: number } | null = null;
   readonly mipmaps: boolean;
 
@@ -169,6 +175,83 @@ export class DevelopRenderer {
     return n ? [sum[0] / n, sum[1] / n, sum[2] / n] : null;
   }
 
+  /** Compose enabled mask layers (source space) and upload them. Each layer is composed only
+   * when it changes (cached by content), so editing one mask leaves the others alone.
+   * `maxEdge` lowers the grid while dragging, for responsiveness; release re-renders at 2048. */
+  setMasks(layers: MaskLayer[], bitmaps: Map<string, Bitmap>, maxEdge = 2048): void {
+    if (!this.source) return;
+    const enabled = layers.filter(l => l.enabled && l.components.length).slice(0, MAX_MASKS);
+    this.maskLayers = enabled;
+    const { gl } = this;
+    const { width, height } = gridSize(this.source.width, this.source.height, maxEdge);
+    const depth = Math.max(1, enabled.length);
+    const shape = `${width}x${height}x${depth}`;
+    if (!this.maskTexture || shape !== this.maskShape) {
+      if (this.maskTexture) gl.deleteTexture(this.maskTexture);
+      this.maskTexture = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE5);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.maskTexture);
+      gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R8, width, height, depth);
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, k, v);
+      this.maskShape = shape;
+      this.maskSlots = [];
+    }
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.maskTexture);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    enabled.forEach((layer, index) => {
+      const loaded = layer.components.filter(c => c.kind === 'bitmap' && c.asset && bitmaps.has(c.asset)).map(c => c.asset);
+      const key = JSON.stringify([width, height, layer.components, layer.invert, layer.amount, loaded]);
+      if (this.maskSlots[index] === key) return;
+      let bytes = this.maskCache.get(key);
+      if (bytes) this.maskCache.delete(key); // refresh its place in the LRU order
+      else {
+        const grid = composeLayer(layer, width, height, bitmaps);
+        bytes = new Uint8Array(grid.data.length);
+        for (let i = 0; i < bytes.length; i++) bytes[i] = Math.round(Math.min(1, Math.max(0, grid.data[i])) * 255);
+      }
+      this.maskCache.set(key, bytes);
+      while (this.maskCache.size > 24) this.maskCache.delete(this.maskCache.keys().next().value!);
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, index, width, height, 1, gl.RED, gl.UNSIGNED_BYTE, bytes);
+      this.maskSlots[index] = key;
+    });
+  }
+
+  /** Index of a layer among the uploaded (enabled) masks, for the overlay. */
+  maskIndex(id: string): number { return this.maskLayers.findIndex(l => l.id === id); }
+
+  private bindMasks(settings: EditSettings, showMask: number | undefined): void {
+    const { gl } = this;
+    if (!this.maskTexture) {
+      this.maskTexture = gl.createTexture();
+      gl.activeTexture(gl.TEXTURE5);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.maskTexture);
+      gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R8, 1, 1, 1);
+    }
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.maskTexture);
+    gl.uniform1i(this.u('uMasks'), 5);
+    // Layers come from the settings being drawn (e.g. "before" has none), matched by id.
+    const active = (settings.masks ?? []).filter(l => l.enabled && l.components.length);
+    const layers = this.maskLayers.map(l => active.find(a => a.id === l.id));
+    gl.uniform1i(this.u('uMaskCount'), layers.some(Boolean) ? layers.length : 0);
+    gl.uniform1i(this.u('uShowMask'), showMask ?? -1);
+    const A: number[] = [], B: number[] = [], C: number[] = [], W: number[] = [];
+    for (let i = 0; i < MAX_MASKS; i++) {
+      const a = layers[i]?.adjustments;
+      if (!a) { A.push(0, 0, 0, 0); B.push(0, 0, 0, 0); C.push(0, 0, 0, 0); W.push(1, 1, 1, 0); continue; }
+      A.push(a.exposure, a.contrast / 100, a.highlights / 100, a.shadows / 100);
+      B.push(a.whites / 100, a.blacks / 100, a.saturation / 100, a.clarity / 100);
+      C.push(a.texture / 100, a.dehaze / 100, a.sharpness / 100, 0);
+      const [r, g, b] = apply(whiteBalanceMatrix(a.temperature, a.tint), [1, 1, 1]);
+      W.push(r, g, b, 0);
+    }
+    gl.uniform4fv(this.u('uLocalA'), new Float32Array(A));
+    gl.uniform4fv(this.u('uLocalB'), new Float32Array(B));
+    gl.uniform4fv(this.u('uLocalC'), new Float32Array(C));
+    gl.uniform4fv(this.u('uLocalWB'), new Float32Array(W));
+  }
+
   private uploadCurve(settings: EditSettings): boolean {
     if (curveIsIdentity(settings.tone_curve)) return false;
     const key = JSON.stringify(settings.tone_curve);
@@ -233,6 +316,7 @@ export class DevelopRenderer {
     gl.uniform1f(this.u('uGrainSize'), fx.grain_size / 100);
     gl.uniform1f(this.u('uGrainRoughness'), fx.grain_roughness / 100);
     gl.uniform1i(this.u('uClipWarning'), options.clipWarning ? 1 : 0);
+    this.bindMasks(settings, options.showMask);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -373,6 +457,8 @@ export class DevelopRenderer {
     gl.deleteTexture(this.curveTexture);
     gl.deleteProgram(this.program);
     if (this.copyProgram) gl.deleteProgram(this.copyProgram);
+    if (this.maskTexture) gl.deleteTexture(this.maskTexture);
+    this.maskTexture = null; this.maskShape = ''; this.maskSlots = []; this.maskCache.clear();
     this.texture = null; this.target = null; this.source = null; this.samples = null; this.loaded = null; this.copyProgram = null;
   }
 }

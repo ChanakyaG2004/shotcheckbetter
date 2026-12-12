@@ -2,6 +2,7 @@
 
 - SAM 2.1 hiera-small: Meta's official weights (facebook/sam2.1-hiera-small, Apache 2.0),
   pinned to a Hugging Face revision, safetensors format.
+- Grounding DINO tiny: IDEA-Research weights (Apache 2.0), pinned revision, safetensors.
 - LaMa big-lama.pt: TorchScript conversion distributed by IOPaint (LaMa, Apache 2.0),
   verified against a pinned SHA-256 before use.
 """
@@ -26,6 +27,14 @@ snapshot_download(
     allow_patterns=["model.safetensors", "config.json", "preprocessor_config.json",
                     "processor_config.json"],
     local_dir=models / "sam2.1-hiera-small",
+)
+snapshot_download(  # open-vocabulary detection for "select by description" (Apache 2.0)
+    "IDEA-Research/grounding-dino-tiny",
+    revision="a2bb814dd30d776dcf7e30523b00659f4f141c71",
+    allow_patterns=["model.safetensors", "config.json", "preprocessor_config.json",
+                    "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json",
+                    "added_tokens.json"],
+    local_dir=models / "grounding-dino-tiny",
 )
 lama = models / "big-lama.pt"
 if not lama.exists():

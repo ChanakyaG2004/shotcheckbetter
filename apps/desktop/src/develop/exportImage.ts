@@ -2,6 +2,7 @@ import { getConfig } from '../services/api';
 import { croppedSize, DevelopRenderer } from './renderer';
 import { normalise, type EditSettings } from './settings';
 import { loadSource, type DevelopSource } from './source';
+import { loadMaskBitmaps } from './maskAssets';
 
 export type ExportFormat = 'jpeg' | 'tiff16' | 'png';
 export interface ExportOptions { format: ExportFormat; quality: number; longEdge: number | null; keepLocation: boolean }
@@ -35,6 +36,7 @@ export async function exportPhoto(photoId: string, settings: EditSettings, optio
   let lastPercent = -5;
   try {
     active.setSource(source);
+    active.setMasks(normalise(settings).masks, await loadMaskBitmaps(normalise(settings).masks));
     performance.mark('export:source-ready');
     const full = croppedSize(normalise(settings), source.width, source.height);
     const scale = options.longEdge ? Math.min(1, options.longEdge / Math.max(full.width, full.height)) : 1;

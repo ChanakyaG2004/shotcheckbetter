@@ -22,9 +22,31 @@ export interface EffectsSettings {
   grain_amount: number; grain_size: number; grain_roughness: number;
 }
 export interface CropSettings { left: number; top: number; right: number; bottom: number; angle: number; rotation: 0 | 90 | 180 | 270; flip_horizontal: boolean }
+// Masks: geometry in source space (u, v in 0..1 of the unrotated, uncropped photo);
+// sizes are fractions of the photo's long edge.
+export interface BrushStroke { points: [number, number][]; size: number; feather: number; flow: number; erase: boolean }
+export type MaskKind = 'brush' | 'linear' | 'radial' | 'bitmap';
+export interface MaskComponent {
+  kind: MaskKind; mode: 'add' | 'subtract' | 'intersect'; strokes: BrushStroke[];
+  start: [number, number] | null; end: [number, number] | null; center: [number, number] | null;
+  radius_x: number; radius_y: number; angle: number; feather: number; inside: boolean; asset: string | null; label: string;
+}
+export interface LocalAdjustments {
+  exposure: number; contrast: number; highlights: number; shadows: number; whites: number; blacks: number;
+  temperature: number; tint: number; saturation: number; clarity: number; texture: number; dehaze: number; sharpness: number;
+}
+export interface MaskLayer { id: string; name: string; enabled: boolean; invert: boolean; amount: number; components: MaskComponent[]; adjustments: LocalAdjustments }
 export interface EditSettings {
   version: 2; basic: BasicSettings; tone_curve: ToneCurve; color_mixer: ColorMixer; color_grading: ColorGrading;
-  detail: DetailSettings; effects: EffectsSettings; crop: CropSettings;
+  detail: DetailSettings; effects: EffectsSettings; crop: CropSettings; masks: MaskLayer[];
+}
+export const MAX_MASKS = 8;
+export const DEFAULT_LOCAL: LocalAdjustments = {
+  exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0, temperature: 0, tint: 0,
+  saturation: 0, clarity: 0, texture: 0, dehaze: 0, sharpness: 0,
+};
+export function component(kind: MaskKind, fields: Partial<MaskComponent> = {}): MaskComponent {
+  return { kind, mode: 'add', strokes: [], start: null, end: null, center: null, radius_x: 0.2, radius_y: 0.2, angle: 0, feather: 50, inside: true, asset: null, label: '', ...fields };
 }
 
 const line = (): CurvePoint[] => [{ x: 0, y: 0 }, { x: 1, y: 1 }];
@@ -49,7 +71,7 @@ export const DEFAULT_EFFECTS: EffectsSettings = {
 export const DEFAULT_CROP: CropSettings = { left: 0, top: 0, right: 1, bottom: 1, angle: 0, rotation: 0, flip_horizontal: false };
 export const DEFAULT_SETTINGS: EditSettings = {
   version: 2, basic: DEFAULT_BASIC, tone_curve: DEFAULT_TONE_CURVE, color_mixer: DEFAULT_COLOR_MIXER,
-  color_grading: DEFAULT_COLOR_GRADING, detail: DEFAULT_DETAIL, effects: DEFAULT_EFFECTS, crop: DEFAULT_CROP,
+  color_grading: DEFAULT_COLOR_GRADING, detail: DEFAULT_DETAIL, effects: DEFAULT_EFFECTS, crop: DEFAULT_CROP, masks: [],
 };
 
 /** Upgrade older stored settings (v1: basic + crop) and fill any missing groups. */
@@ -63,6 +85,7 @@ export function normalise(settings: Partial<EditSettings> & { version?: number }
     detail: { ...DEFAULT_DETAIL, ...settings.detail },
     effects: { ...DEFAULT_EFFECTS, ...settings.effects },
     crop: { ...DEFAULT_CROP, ...settings.crop },
+    masks: (settings.masks ?? []).map(m => ({ ...m, adjustments: { ...DEFAULT_LOCAL, ...m.adjustments } })),
   };
 }
 
@@ -136,7 +159,7 @@ export function formatValue(spec: Pick<SliderSpec, 'step' | 'precision' | 'min'>
 
 const GROUP_TITLES: Record<string, string> = {
   basic: 'Basic', tone_curve: 'Tone curve', color_mixer: 'Colour mixer', color_grading: 'Colour grading',
-  detail: 'Detail', effects: 'Effects', crop: 'Crop',
+  detail: 'Detail', effects: 'Effects', crop: 'Crop', masks: 'Masks',
 };
 
 /** History label for a change, e.g. "Exposure +0.50", "Tone curve", "Rotate 90°". */
