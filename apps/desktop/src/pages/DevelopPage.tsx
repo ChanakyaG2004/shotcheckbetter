@@ -15,6 +15,9 @@ import { autoTone } from '../develop/auto';
 import { settingsClipboard } from '../develop/clipboard';
 import { neutralise } from '../develop/color';
 import { exportJpeg } from '../develop/exportImage';
+import { renderRendition, uploadRendition } from '../develop/rendition';
+import { catalogEvents, setCulling, type CullingPatch } from '../services/catalog';
+import { CullingControls } from '../components/Culling';
 import { sourceCoordinate } from '../develop/geometry';
 import { applyPreset, BUILT_IN_PRESETS, pickGroups, type Preset, type SettingsGroup } from '../develop/presets';
 import type { DevelopRenderer, Histogram } from '../develop/renderer';
@@ -64,6 +67,31 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
   const onError = useCallback((message: string) => setProblem(message), []);
   const onRenderer = useCallback((r: DevelopRenderer | null) => { renderer.current = r; }, []);
   useEffect(() => settingsClipboard.subscribe(() => setClipboard(settingsClipboard.get())), []);
+
+  // Keep the Library thumbnail in step with the saved edit (rendered from the saved
+  // settings, tagged with that revision), shortly after changes settle.
+  const renditionTarget = edit && edit.revision > 0 ? `${edit.id}:${edit.revision}` : '';
+  useEffect(() => {
+    if (!edit || !renditionTarget || !proxy) return;
+    const { id, revision, settings } = edit;
+    const timer = setTimeout(() => {
+      const r = renderer.current;
+      if (!r?.source) return;
+      renderRendition(r, settings).then(blobs => uploadRendition(id, revision, blobs)).then(() => catalogEvents.emit()).catch(() => {});
+    }, 700);
+    return () => clearTimeout(timer);
+  }, [renditionTarget, proxy]);
+
+  // Culling in Develop (same keys as the Library).
+  const [culling, setCullingState] = useState({ rating: photo.rating ?? 0, flag: photo.flag ?? null, color_label: photo.color_label ?? null });
+  const cull = useCallback((patch: CullingPatch) => {
+    setCullingState(c => ({
+      rating: patch.rating ?? c.rating,
+      flag: patch.flag === undefined ? c.flag : patch.flag === 'none' ? null : patch.flag,
+      color_label: patch.color_label === undefined ? c.color_label : patch.color_label === 'none' ? null : patch.color_label,
+    }));
+    void setCulling([photo.id], patch).then(() => catalogEvents.emit()).catch(e => setProblem(e instanceof Error ? e.message : 'Could not save.'));
+  }, [photo.id]);
 
   useEffect(() => {
     const abort = new AbortController();
@@ -148,6 +176,14 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
       else if (key === 'r') setCropMode(v => !v);
       else if (key === 'w') setTool(t => t === 'eyedropper' ? 'hand' : 'eyedropper');
       else if (event.key === 'Escape') { setCropMode(false); setTool('hand'); }
+      else if (!inRange && ['0', '1', '2', '3', '4', '5'].includes(event.key)) cull({ rating: Number(event.key) });
+      else if (!inRange && key === 'p') cull({ flag: 'pick' });
+      else if (!inRange && key === 'x') cull({ flag: 'reject' });
+      else if (!inRange && key === 'u') cull({ flag: 'none' });
+      else if (!inRange && ['6', '7', '8', '9'].includes(event.key)) {
+        const label = (['red', 'yellow', 'green', 'blue'] as const)[Number(event.key) - 6];
+        cull({ color_label: culling.color_label === label ? 'none' : label });
+      }
       else if (!inRange && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
         const index = photos.findIndex(p => p.id === photo.id);
         const next = photos[index + (event.key === 'ArrowRight' ? 1 : -1)];
@@ -182,6 +218,8 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
         <button aria-pressed={compare === 'split'} onClick={() => setCompare(c => c === 'split' ? 'off' : 'split')} title="Before | after (Y)">Split</button>
       </div>
       <button aria-pressed={clipWarning} onClick={() => setClipWarning(v => !v)} title="Show clipped highlights (red) and shadows (blue) (J)">Clipping</button>
+      <CullingControls rating={culling.rating} flag={culling.flag} label={culling.color_label}
+        onRating={rating => cull({ rating })} onFlag={flag => cull({ flag })} onLabel={color_label => cull({ color_label })} />
       <span className="spacer" />
       {status && <span className="muted toolbar-status" role="status">{status}</span>}
       <button onClick={() => setDialog('copy')} title="Copy settings (⇧⌘C)">Copy</button>

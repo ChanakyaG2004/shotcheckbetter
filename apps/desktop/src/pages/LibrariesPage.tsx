@@ -1,9 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import { LibraryCard } from '../components/LibraryCard';
 import { request } from '../services/api';
-import type { Library } from '../types/api';
+import type { Collection, Library } from '../types/api';
 
-export function LibrariesPage({ onOpen }: { onOpen: (library: Library) => void }) {
+export function LibrariesPage({ onOpen, onOpenCollection }: { onOpen: (library: Library) => void; onOpenCollection: (collection: Collection) => void }) {
+  const [collections, setCollections] = useState<Collection[]>([]);
+  const loadCollections = useCallback(() => { request<Collection[]>('/api/collections').then(setCollections).catch(() => {}); }, []);
+  useEffect(loadCollections, [loadCollections]);
+  async function newCollection() {
+    const name = window.prompt('New collection name');
+    if (!name?.trim()) return;
+    try { await request('/api/collections', { method: 'POST', body: JSON.stringify({ name }) }); loadCollections(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not create the collection.'); }
+  }
   const [libraries, setLibraries] = useState<Library[]>([]);
   const [loading, setLoading] = useState(true);
   const [adding, setAdding] = useState(false);
@@ -38,5 +47,11 @@ export function LibrariesPage({ onOpen }: { onOpen: (library: Library) => void }
     {loading ? <p role="status">Loading libraries…</p> : libraries.length ?
       <div className="library-grid">{libraries.map(library => <LibraryCard key={library.id} library={library} onOpen={onOpen} />)}</div> :
       <div className="empty"><span className="folder-icon">▱</span><h2>Your first shoot starts here</h2><p>Add a folder of photos to your local library.</p><p className="muted">Your originals stay exactly where they are.</p></div>}
+    <div className="page-heading collections-heading"><div><h2>Collections</h2><p className="muted">Group photos from any library — selects, portfolios, client deliveries.</p></div>
+      <button onClick={() => void newCollection()}>+ New collection</button></div>
+    {collections.length ? <div className="library-grid">{collections.map(c => <button key={c.id} className="library-card collection-card" onClick={() => onOpenCollection(c)}>
+      <span className="folder-icon" aria-hidden="true">❏</span><h2>{c.name}</h2>
+      <div className="card-meta"><span>{c.photo_count.toLocaleString()} photos</span><span>Collection</span></div></button>)}</div>
+      : <p className="muted">No collections yet.</p>}
   </>;
 }

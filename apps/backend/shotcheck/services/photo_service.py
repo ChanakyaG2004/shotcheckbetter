@@ -22,7 +22,7 @@ from shotcheck.services.thumbnail_service import ThumbnailService
 
 def photo_response(photo: Photo, info: EditInfo | None = None) -> PhotoResponse:
     version = f"{photo.modified_at}-{photo.file_size}"
-    if info and info.rendition_revision is not None:
+    if info and info.edited and info.rendition_revision is not None:
         version += f"-{info.edit_id[:8]}r{info.rendition_revision}"  # refresh when re-rendered
     return PhotoResponse(
         id=photo.id,
@@ -154,7 +154,7 @@ class PhotoService:
             return None
         with self.database.session() as session:
             info = edit_info(session, [photo_id]).get(photo_id)
-        if info is None or info.rendition_revision is None:
+        if info is None or not info.edited or info.rendition_revision is None:
             return None
         path = rendition_file(self.renditions, info.edit_id, "preview" if preview else "thumb")
         return path if path.is_file() else None

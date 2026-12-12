@@ -85,7 +85,7 @@ try {
   await search(page, 'confetti thrown over newlyweds', { typing: true });
   await scrollTo(page, '.search-panel');
   await pause(page, 2500);
-  await page.locator('.photo-card').first().click();
+  await page.locator('.photo-card').first().dblclick();
   await pause(page, 2000);
   await page.keyboard.press('ArrowRight');
   await pause(page, 1500);
@@ -106,7 +106,7 @@ try {
   await page.screenshot({ path: path.join(output, 'search-light.png'), fullPage: true });
   await page.emulateMedia({ colorScheme: 'dark' });
   await search(page, 'two hands with rings');
-  await page.locator('.photo-card').first().click();
+  await page.locator('.photo-card').first().dblclick();
   await expect(page.getByRole('dialog').locator('img')).toBeVisible();
   await pause(page, 500);
   await page.screenshot({ path: path.join(output, 'preview-dark.png') });

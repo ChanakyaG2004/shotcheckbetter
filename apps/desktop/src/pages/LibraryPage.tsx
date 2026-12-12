@@ -1,12 +1,12 @@
 import { IndexProgress } from '../components/IndexProgress';
 import { useLibrary } from '../hooks/useLibrary';
-import type { Library, Photo } from '../types/api';
+import { NO_FILTERS, type Library, type Photo, type PhotoFilters } from '../types/api';
 import { usePhotos } from '../hooks/usePhotos';
-import { PhotoGrid } from '../components/PhotoGrid';
+import { PhotoBrowser } from '../components/PhotoBrowser';
+import { FilterBar } from '../components/Culling';
 import { useState } from 'react';
 import { useSearch } from '../hooks/useSearch';
 import { SearchBar } from '../components/SearchBar';
-import { PhotoDetail } from '../components/PhotoDetail';
 import { request } from '../services/api';
 import { useInfiniteScroll } from '../hooks/useInfiniteScroll';
 
@@ -15,11 +15,10 @@ export function LibraryPage({ initial, onBack, onEdit }: { initial: Library; onB
   const [name, setName] = useState(initial.name);
   const [renameStatus, setRenameStatus] = useState('');
   const [renaming, setRenaming] = useState(false);
-  const gallery = usePhotos(library.id, `${library.photo_count}:${library.last_indexed_at}`);
+  const [filters, setFilters] = useState<PhotoFilters>(NO_FILTERS);
+  const gallery = usePhotos({ kind: 'library', id: library.id }, `${library.photo_count}:${library.last_indexed_at}`, filters);
   const search = useSearch(library.id);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const visible: Photo[] = search.result?.results ?? gallery.photos;
-  const position = selectedId ? visible.findIndex(photo => photo.id === selectedId) : -1;
   const canLoadMore = !search.result && gallery.hasMore;
   const sentinel = useInfiniteScroll(canLoadMore && !gallery.loading && !gallery.error, () => void gallery.loadMore());
   const neverIndexed = !library.latest_job_id && !library.last_indexed_at;
@@ -51,15 +50,15 @@ export function LibraryPage({ initial, onBack, onEdit }: { initial: Library; onB
     {search.error && <p className="error" role="alert">{search.error}</p>}
     {search.busy && <p className="muted" role="status">Searching your library…</p>}
     {search.result && <p className="muted" role="status">{search.result.mode === 'filename' ? `${search.result.results.length} of ${search.result.total_matches ?? search.result.results.length} filename matches` : `${search.result.results.length} closest photos`} for “{search.result.query}” · {Math.round(search.result.duration_ms)} ms · {search.result.searched_photos} photos searched{topMatch && topMatch !== 'strong' && ' · No strong matches, so these are the nearest photos'}</p>}
-    <div aria-busy={search.busy}><PhotoGrid photos={visible} onSelect={photo => setSelectedId(photo.id)} /></div>
-    {!search.result && gallery.loading && <p role="status">Loading photos…</p>}
-    {canLoadMore && <div ref={sentinel} className="load-more"><button disabled={gallery.loading} onClick={() => void gallery.loadMore()}>{gallery.loading ? 'Loading…' : 'Load more photos'}</button></div>}
-    {search.result?.results.length === 0 && <div className="empty"><h2>{search.result.searched_photos ? 'No matching filenames' : 'No searchable photos yet'}</h2><p>{search.result.searched_photos ? 'Try a shorter part of the filename, or switch to Description to search what is in the photo.' : 'Index this library to search it.'}</p></div>}
-    {position >= 0 && <PhotoDetail photo={visible[position]} position={position} count={visible.length}
-      onClose={() => setSelectedId(null)}
-      onPrevious={() => setSelectedId(visible[position - 1]?.id ?? selectedId)}
-      onNext={() => setSelectedId(visible[position + 1]?.id ?? selectedId)}
-      onEdit={onEdit ? () => onEdit(visible[position], visible) : undefined} />}
+    {!search.result && <FilterBar filters={filters} onChange={setFilters} total={gallery.total} />}
+    <div aria-busy={search.busy}>
+      <PhotoBrowser photos={visible} onEdit={onEdit}>
+        {!search.result && gallery.loading && <p role="status">Loading photos…</p>}
+        {canLoadMore && <div ref={sentinel} className="load-more"><button disabled={gallery.loading} onClick={() => void gallery.loadMore()}>{gallery.loading ? 'Loading…' : 'Load more photos'}</button></div>}
+        {search.result?.results.length === 0 && <div className="empty"><h2>{search.result.searched_photos ? 'No matching filenames' : 'No searchable photos yet'}</h2><p>{search.result.searched_photos ? 'Try a shorter part of the filename, or switch to Description to search what is in the photo.' : 'Index this library to search it.'}</p></div>}
+        {!search.result && !gallery.loading && gallery.total === 0 && library.photo_count > 0 && <div className="empty"><h2>No photos match these filters</h2><p>Change or clear the filters above.</p></div>}
+      </PhotoBrowser>
+    </div>
     {!library.photo_count && !library.active_job_id && <div className="empty"><h2>Ready when you are</h2><p>Click {indexLabel} to discover photos in this folder.</p></div>}
     <details className="library-settings"><summary>Library settings</summary>
       <form className="rename-form" onSubmit={e => void saveName(e)}>

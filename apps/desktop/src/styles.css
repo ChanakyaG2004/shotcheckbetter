@@ -225,3 +225,47 @@ progress { width: 100%; height: 8px; accent-color: var(--hover-border); margin: 
 .dialog-actions { gap: 8px; margin-top: 14px; }
 @media (max-width: 1100px) { .develop-body.three { grid-template-columns: minmax(0, 1fr) 300px; } .develop-left { display: none; } }
 @media (max-width: 800px) { .develop-body, .develop-body.three { grid-template-columns: 1fr; } .develop { height: auto; } .develop-canvas { height: 60vh; flex: none; } }
+
+/* ---- Library culling ---- */
+:root { --label-red: #d64545; --label-yellow: #e0b13a; --label-green: #4aa564; --label-blue: #4a7fd6; --label-purple: #9a5bd0; --pick: #2f8f57; --reject: #c94a3a; --star: #d9a400; }
+.photo-card { position: relative; }
+.photo-card.selected { outline: 3px solid var(--hover-border); outline-offset: -1px; }
+.photo-card.focused:not(.selected) { outline: 2px dashed var(--hover-border); outline-offset: -2px; }
+.photo-card.rejected .local-image { opacity: .45; }
+.badges { position: absolute; top: 8px; left: 8px; right: 8px; display: flex; gap: 6px; align-items: center; pointer-events: none; }
+.badge { background: rgb(0 0 0 / .55); color: #fff; font-size: 11px; line-height: 1; padding: 4px 6px; border-radius: 10px; }
+.badge.flag-pick { background: var(--pick); }
+.badge.flag-reject { background: var(--reject); }
+.badge.stars { color: var(--star); letter-spacing: 1px; }
+.badge.edited { margin-left: auto; }
+.label-dot { display: inline-block; width: 12px; height: 12px; border-radius: 50%; padding: 0; border: 2px solid rgb(255 255 255 / .85); }
+.label-dot.red { background: var(--label-red); } .label-dot.yellow { background: var(--label-yellow); } .label-dot.green { background: var(--label-green); }
+.label-dot.blue { background: var(--label-blue); } .label-dot.purple { background: var(--label-purple); }
+.badges .label-dot { border-color: rgb(0 0 0 / .35); }
+.culling-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.stars-input { display: inline-flex; }
+.stars-input button { border: 0; background: none; padding: 0 2px; font-size: 17px; color: var(--border); line-height: 1; }
+.stars-input button.on { color: var(--star); }
+.stars-input button:hover { background: none; color: var(--star); }
+.flag-input { display: inline-flex; gap: 4px; }
+.flag-input button { padding: 3px 8px; font-size: 12px; }
+.flag-input button.on.pick { background: var(--pick); color: #fff; border-color: var(--pick); }
+.flag-input button.on.reject { background: var(--reject); color: #fff; border-color: var(--reject); }
+.label-input { display: inline-flex; gap: 6px; }
+.label-input .label-dot { width: 16px; height: 16px; border-color: transparent; cursor: pointer; }
+.label-input .label-dot.on { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text); }
+.selection-bar { position: sticky; top: 8px; z-index: 5; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 10px 14px; margin: 12px 0; background: var(--panel); border: 1px solid var(--panel-border); border-radius: 8px; font-size: 13px; box-shadow: 0 6px 18px rgb(0 0 0 / .08); }
+.selection-bar select, .selection-bar button { padding: 5px 10px; font-size: 12px; }
+.selection-bar select { border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; }
+.selection-status { font-size: 12px; margin: 4px 0; }
+.filter-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 16px 0 4px; font-size: 13px; }
+.filter-bar select { padding: 5px 8px; font-size: 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; }
+.filter-count { margin-left: auto; font-size: 12px; }
+.photo-detail .culling-controls { margin-top: 12px; }
+.develop-toolbar .culling-controls { gap: 8px; margin-left: 6px; }
+.develop-toolbar .stars-input button { font-size: 15px; padding: 0 1px; }
+.develop-toolbar .flag-input button { padding: 3px 6px; font-size: 11px; }
+.collections-heading { margin-top: 48px; }
+.collections-heading h2 { margin: 0 0 6px; }
+.collection-card .folder-icon { font-size: 30px; }
+.collection-eyebrow { margin: 0 0 6px; }

@@ -85,8 +85,8 @@ try {
   await page.getByLabel('Describe a photo').fill('a fluffy white dog');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: 'closest photos' })).toBeVisible({ timeout: 30000 });
-  await expect(page.locator('.photo-card').first()).toHaveAttribute('aria-label', 'Preview dog.jpg');
-  await page.locator('.photo-card').first().click();
+  await expect(page.locator('.photo-card').first()).toHaveAttribute('aria-label', 'dog.jpg');
+  await page.locator('.photo-card').first().dblclick();
   await expect(page.getByRole('dialog').locator('img')).toBeVisible();
   await app.evaluate(({ shell }) => { shell.showItemInFolder = file => { globalThis.revealedPhoto = file; }; });
   await page.getByRole('button', { name: 'Reveal in Finder' }).click();
@@ -100,7 +100,7 @@ try {
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: '1 of 1 filename matches' })).toBeVisible();
   await expect(page.locator('.photo-card')).toHaveCount(1);
-  await expect(page.locator('.photo-card').first()).toHaveAttribute('aria-label', 'Preview dog.jpg');
+  await expect(page.locator('.photo-card').first()).toHaveAttribute('aria-label', 'dog.jpg');
   await page.getByLabel('Search filenames').fill('missing-filename');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'No matching filenames' })).toBeVisible();
@@ -123,7 +123,7 @@ try {
   await page.getByLabel('Describe a photo').fill('two cats resting on a sofa');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: 'closest photos' })).toBeVisible({ timeout: 60000 });
-  await expect(page.locator('.photo-card').first()).toHaveAttribute('aria-label', 'Preview cats.jpg');
+  await expect(page.locator('.photo-card').first()).toHaveAttribute('aria-label', 'cats.jpg');
   // HEIC: indexed, found by filename, previewed.
   await copyFile(heicFixture, path.join(photos, 'iphone-dog.heic'));
   const heic = await runIndex(page, libraryId);
@@ -131,8 +131,8 @@ try {
   await page.getByLabel('Search by').selectOption('filename');
   await page.getByLabel('Search filenames').fill('iphone');
   await page.getByRole('button', { name: 'Search', exact: true }).click();
-  await expect(page.locator('.photo-card').first()).toHaveAttribute('aria-label', 'Preview iphone-dog.heic');
-  await page.locator('.photo-card').first().click();
+  await expect(page.locator('.photo-card').first()).toHaveAttribute('aria-label', 'iphone-dog.heic');
+  await page.locator('.photo-card').first().dblclick();
   await expect(page.getByRole('dialog').locator('img')).toBeVisible();
   await page.getByRole('button', { name: 'Close preview' }).click();
   // Rename the library and change a processing preference.
@@ -192,7 +192,30 @@ try {
   await page.getByRole('button', { name: 'Export JPEG' }).click();
   await expect(page.getByText(/never overwrites originals/)).toBeVisible({ timeout: 90000 });
   assert.equal((await stat(original)).mtimeMs, untouched);
-  console.log('PASS: offline real-model Electron flow, secure IPC, token enforcement, gallery, preview, semantic/filename ranking, empty states, incremental indexing, restart persistence, HEIC, library rename, settings, develop (GPU identity, exposure, history, preview = export, originals protected), backend shutdown.');
+  // Library: the edited photo's thumbnail becomes a GPU rendition; keyboard culling; filters; collections.
+  await page.getByRole('button', { name: '← Library' }).click();
+  const dogId = (await api(`/api/libraries/${libraryId}/photos?limit=200`)).items.find(p => p.filename === 'dog.jpg').id;
+  await expect.poll(async () => (await api(`/api/photos/${dogId}`)).thumbnail_url, { timeout: 20000 }).toMatch(/r\d+$/);
+  const dog = await api(`/api/photos/${dogId}`);
+  assert.equal(dog.edited, true);
+  const rendered = await fetch(`${connection.baseUrl}${dog.thumbnail_url}`, { headers: { Authorization: `Bearer ${connection.token}` } });
+  assert.equal(rendered.status, 200);
+  const card = page.locator('.photo-card', { hasText: /^dog\.jpg/ }).first();
+  await card.click();
+  await page.keyboard.press('5');
+  await page.keyboard.press('p');
+  await expect.poll(async () => { const p = await api(`/api/photos/${dogId}`); return `${p.rating}:${p.flag}`; }).toBe('5:pick');
+  await expect(card.locator('.badge.flag-pick')).toBeVisible();
+  await page.getByLabel('Flag filter').selectOption('pick');
+  await expect(page.locator('.photo-card')).toHaveCount(1);
+  await page.getByLabel('Flag filter').selectOption('');
+  await page.locator('.photo-card', { hasText: /^dog\.jpg/ }).first().click();
+  await page.evaluate(() => { window.prompt = () => 'Portfolio'; });
+  await page.getByLabel('Add to collection').selectOption('__new');
+  await expect(page.getByText(/Added to Portfolio/)).toBeVisible();
+  const collections = await api('/api/collections');
+  assert.equal(collections[0].name, 'Portfolio'); assert.equal(collections[0].photo_count, 1);
+  console.log('PASS: offline real-model Electron flow, secure IPC, token enforcement, gallery, preview, semantic/filename ranking, empty states, incremental indexing, restart persistence, HEIC, library rename, settings, develop (GPU identity, exposure, history, preview = export, originals protected), renditions, culling, filters, collections, backend shutdown.');
   assert.ok((await stat(path.join(temp, 'state/shotcheck.sqlite3'))).size > 0);
 } finally {
   if (app) await app.close();

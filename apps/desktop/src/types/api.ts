@@ -16,7 +16,13 @@ export interface IndexJob {
 export interface Photo {
   id: string; filename: string; original_path: string; width: number; height: number;
   thumbnail_url: string; preview_url: string; score?: number | null; match?: MatchStrength | null;
+  rating?: number; flag?: Flag | null; color_label?: ColorLabel | null; edited?: boolean;
 }
+export type Flag = 'pick' | 'reject';
+export type ColorLabel = 'red' | 'yellow' | 'green' | 'blue' | 'purple';
+export interface Collection { id: string; name: string; photo_count: number }
+export interface PhotoFilters { min_rating: number; flag: '' | 'pick' | 'reject' | 'unflagged'; color_label: '' | ColorLabel | 'none'; edited: '' | 'true' | 'false' }
+export const NO_FILTERS: PhotoFilters = { min_rating: 0, flag: '', color_label: '', edited: '' };
 export type MatchStrength = 'strong' | 'possible' | 'weak';
 export interface IndexFailure { filename: string; path: string; reason: string }
 export interface PhotoPage { items: Photo[]; total: number; offset: number; limit: number; next_cursor?: string | null }

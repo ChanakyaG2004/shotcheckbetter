@@ -154,6 +154,10 @@ def test_renditions_serve_edits_and_report_staleness(tmp_path: Path) -> None:
             },
         )
         assert client.get("/api/renditions/stale").json()[0]["revision"] == 2
+        for _ in range(2):  # undo everything: the original thumbnail returns immediately
+            client.post(f"/api/edits/{edit['id']}/undo")
+        assert client.get(f"/api/photos/{photo_id}/thumbnail").content == original_thumb
+        assert client.get(f"/api/photos/{photo_id}").json()["edited"] is False
         assert client.delete(f"/api/edits/{edit['id']}").status_code == 204
         assert not list((state / "renditions").glob("*.jpg"))
         assert client.get(f"/api/photos/{photo_id}/thumbnail").content == original_thumb
