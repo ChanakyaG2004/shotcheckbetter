@@ -5,10 +5,10 @@ import { MatchLabel } from './MatchLabel';
 
 interface Props {
   photo: Photo; position: number; count: number;
-  onClose: () => void; onPrevious: () => void; onNext: () => void;
+  onClose: () => void; onPrevious: () => void; onNext: () => void; onEdit?: () => void;
 }
 
-export function PhotoDetail({ photo, position, count, onClose, onPrevious, onNext }: Props) {
+export function PhotoDetail({ photo, position, count, onClose, onPrevious, onNext, onEdit }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const [error, setError] = useState('');
   const hasPrevious = position > 0;
@@ -33,7 +33,7 @@ export function PhotoDetail({ photo, position, count, onClose, onPrevious, onNex
       </div></div>
     <LocalImage path={photo.preview_url} alt={photo.filename} eager />
     <div className="detail-footer"><div><p>{photo.width} × {photo.height}{photo.score != null && <> · Similarity {photo.score.toFixed(3)} <MatchLabel match={photo.match} /></>}</p><p className="path" title={photo.original_path}>{photo.original_path}</p></div>
-      <button className="primary" onClick={() => void reveal()}>Reveal in Finder</button></div>
+      <div className="detail-actions">{onEdit && <button className="primary" onClick={onEdit}>Edit</button>}<button onClick={() => void reveal()}>Reveal in Finder</button></div></div>
     {error && <p className="error" role="alert">{error}</p>}
   </dialog>;
 }

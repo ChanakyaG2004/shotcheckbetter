@@ -92,6 +92,16 @@ class EditService:
             session.flush()
             return self._response(session, edit)
 
+    def go_to(self, edit_id: str, revision: int) -> EditResponse:
+        """Jump to any point in the history; later steps stay available to redo."""
+        with self.database.session() as session:
+            edit = self._edit(session, edit_id)
+            if revision < 0 or revision > self._latest(session, edit):
+                raise AppError("That history step does not exist.", 404)
+            edit.revision = revision
+            session.flush()
+            return self._response(session, edit)
+
     def history(self, edit_id: str) -> HistoryResponse:
         with self.database.session() as session:
             edit = self._edit(session, edit_id)

@@ -146,7 +146,53 @@ try {
   await page.getByRole('button', { name: 'Save settings' }).click();
   await expect(page.getByText(/Settings saved/)).toBeVisible();
   assert.equal((await api('/api/preferences')).batch_size, 8);
-  console.log('PASS: offline real-model Electron flow, secure IPC, token enforcement, gallery, preview, semantic/filename ranking, empty states, incremental indexing, restart persistence, HEIC, library rename, settings, backend shutdown.');
+  // Develop: GPU pipeline identity, exposure maths, history, preview/export match, originals protected.
+  const python = path.join(root, '.venv/bin/python');
+  const compare = (a, b, width) => JSON.parse(execFileSync(python, [path.join(root, 'scripts/image_compare.py'), a, b, ...(width ? [String(width)] : [])]).toString());
+  let grabs = 0;
+  const grab = async () => {
+    const url = await page.getByTestId('develop-canvas').evaluate(c => c.toDataURL('image/png'));
+    const file = path.join(temp, `canvas-${grabs++}.png`);
+    await writeFile(file, Buffer.from(url.split(',')[1], 'base64'));
+    return file;
+  };
+  await page.getByRole('button', { name: '← My Libraries' }).click();
+  await page.getByRole('heading', { name: 'Renamed shoot' }).click();
+  await page.getByLabel('Search by').selectOption('filename');
+  await page.getByLabel('Search filenames').fill('dog.jpg');
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  await page.locator('.photo-card', { hasText: /^dog\.jpg/ }).first().click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(page.locator('.history button.current')).toHaveText('Original', { timeout: 20000 });
+  await page.waitForTimeout(800);
+  const original = path.join(photos, 'dog.jpg');
+  const identity = compare(await grab(), original);
+  assert.ok(Math.abs(identity.ratio - 1) < 0.02 && identity.mean < 3, `default settings changed the photo: ${JSON.stringify(identity)}`);
+  await page.locator('#slider-exposure').fill('1');
+  await expect(page.locator('.history button.current')).toHaveText('Exposure +1.00');
+  await page.waitForTimeout(400);
+  const brighter = compare(await grab(), original);
+  assert.ok(brighter.ratio > 1.9 && brighter.ratio < 2.1, `exposure +1 should double linear light: ${JSON.stringify(brighter)}`);
+  await page.keyboard.press('Meta+z');
+  await expect(page.locator('.history button.current')).toHaveText('Original');
+  for (const [id, value] of [['contrast', '30'], ['highlights', '-40'], ['shadows', '35'], ['saturation', '20'], ['temperature', '15'], ['exposure', '0.7']]) {
+    await page.locator(`#slider-${id}`).fill(value);
+  }
+  await expect(page.locator('.history button.current')).toHaveText('Exposure +0.70');
+  await page.waitForTimeout(400);
+  const preview = await grab();
+  const exported = path.join(temp, 'dog-edited.jpg');
+  await app.evaluate(({ dialog }, file) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: file }); }, exported);
+  await page.getByRole('button', { name: 'Export JPEG' }).click();
+  await expect(page.getByText(/Exported to/)).toBeVisible({ timeout: 90000 });
+  const match = compare(preview, exported, 320); // tone/colour, not texture sampling
+  assert.ok(match.mean < 2 && Math.abs(match.ratio - 1) < 0.03, `export differs from preview: ${JSON.stringify(match)}`);
+  const untouched = (await stat(original)).mtimeMs;
+  await app.evaluate(({ dialog }, file) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: file }); }, original);
+  await page.getByRole('button', { name: 'Export JPEG' }).click();
+  await expect(page.getByText(/never overwrites originals/)).toBeVisible({ timeout: 90000 });
+  assert.equal((await stat(original)).mtimeMs, untouched);
+  console.log('PASS: offline real-model Electron flow, secure IPC, token enforcement, gallery, preview, semantic/filename ranking, empty states, incremental indexing, restart persistence, HEIC, library rename, settings, develop (GPU identity, exposure, history, preview = export, originals protected), backend shutdown.');
   assert.ok((await stat(path.join(temp, 'state/shotcheck.sqlite3'))).size > 0);
 } finally {
   if (app) await app.close();

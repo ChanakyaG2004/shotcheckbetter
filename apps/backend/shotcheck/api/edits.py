@@ -1,6 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, Response
+from pydantic import BaseModel, Field
 
 from shotcheck.schemas.edits import (
     EditCreate,
@@ -54,6 +55,15 @@ def undo(edit_id: str, service: Service) -> EditResponse:
 @router.post("/edits/{edit_id}/redo", response_model=EditResponse)
 def redo(edit_id: str, service: Service) -> EditResponse:
     return service.step(edit_id, 1)
+
+
+class GoTo(BaseModel):
+    revision: int = Field(ge=0)
+
+
+@router.post("/edits/{edit_id}/revision", response_model=EditResponse)
+def go_to(edit_id: str, data: GoTo, service: Service) -> EditResponse:
+    return service.go_to(edit_id, data.revision)
 
 
 @router.get("/edits/{edit_id}/history", response_model=HistoryResponse)

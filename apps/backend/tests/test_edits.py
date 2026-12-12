@@ -59,6 +59,11 @@ def test_edit_history_undo_redo_and_branching(tmp_path: Path) -> None:
             "Original", "Exposure +0.50", "Shadows +30"]  # redo branch discarded
         assert history["current"] == 2 and not edit["can_redo"]
         assert client.post(f"/api/edits/{edit['id']}/redo").status_code == 409
+        jumped = client.post(f"/api/edits/{edit['id']}/revision", json={"revision": 0}).json()
+        assert jumped["revision"] == 0 and jumped["can_redo"] and jumped["label"] == "Original"
+        missing = client.post(f"/api/edits/{edit['id']}/revision", json={"revision": 9})
+        assert missing.status_code == 404
+        edit = client.post(f"/api/edits/{edit['id']}/revision", json={"revision": 2}).json()
 
         stale = client.put(f"/api/edits/{edit['id']}", json={
             "settings": settings(exposure=1), "label": "Stale", "base_revision": 1})
