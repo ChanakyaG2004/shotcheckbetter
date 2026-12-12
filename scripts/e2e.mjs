@@ -1,5 +1,5 @@
 import { _electron as electron, expect } from '@playwright/test';
-import { mkdtemp, mkdir, copyFile, writeFile, rm, stat, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, copyFile, writeFile, rm, stat, realpath, readdir, readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
@@ -183,15 +183,29 @@ try {
   const preview = await grab();
   const exported = path.join(temp, 'dog-edited.jpg');
   await app.evaluate(({ dialog }, file) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: file }); }, exported);
-  await page.getByRole('button', { name: 'Export JPEG' }).click();
+  await page.getByRole('button', { name: 'Export photo' }).click();
   await expect(page.getByText(/Exported to/)).toBeVisible({ timeout: 90000 });
   const match = compare(preview, exported, 320); // tone/colour, not texture sampling
   assert.ok(match.mean < 2 && Math.abs(match.ratio - 1) < 0.03, `export differs from preview: ${JSON.stringify(match)}`);
   const untouched = (await stat(original)).mtimeMs;
   await app.evaluate(({ dialog }, file) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: file }); }, original);
-  await page.getByRole('button', { name: 'Export JPEG' }).click();
+  await page.getByRole('button', { name: 'Export photo' }).click();
   await expect(page.getByText(/never overwrites originals/)).toBeVisible({ timeout: 90000 });
   assert.equal((await stat(original)).mtimeMs, untouched);
+  // 16-bit TIFF export with the same pipeline: decodes to the same tones as the JPEG preview.
+  await page.locator('.export-form select').first().selectOption('tiff16');
+  const tiff = path.join(temp, 'dog-edited.tif');
+  await app.evaluate(({ dialog }, file) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: file }); }, tiff);
+  await page.getByRole('button', { name: 'Export photo' }).click();
+  await expect(page.getByText(/Exported to .*\.tif/)).toBeVisible({ timeout: 90000 });
+  const tiffInfo = execFileSync('/usr/bin/sips', ['-g', 'bitsPerSample', '-g', 'pixelWidth', '-g', 'profile', tiff]).toString();
+  assert.match(tiffInfo, /bitsPerSample: 16/);
+  assert.match(tiffInfo, /profile: sRGB/);
+  const tiffPng = path.join(temp, 'tiff-check.png');
+  execFileSync('/usr/bin/sips', ['-s', 'format', 'png', tiff, '--out', tiffPng]);
+  const tiffMatch = compare(preview, tiffPng, 320);
+  assert.ok(tiffMatch.mean < 2 && Math.abs(tiffMatch.ratio - 1) < 0.03, `TIFF differs from preview: ${JSON.stringify(tiffMatch)}`);
+  await page.locator('.export-form select').first().selectOption('jpeg');
   // Library: the edited photo's thumbnail becomes a GPU rendition; keyboard culling; filters; collections.
   await page.getByRole('button', { name: '← Library' }).click();
   const dogId = (await api(`/api/libraries/${libraryId}/photos?limit=200`)).items.find(p => p.filename === 'dog.jpg').id;
@@ -215,7 +229,22 @@ try {
   await expect(page.getByText(/Added to Portfolio/)).toBeVisible();
   const collections = await api('/api/collections');
   assert.equal(collections[0].name, 'Portfolio'); assert.equal(collections[0].photo_count, 1);
-  console.log('PASS: offline real-model Electron flow, secure IPC, token enforcement, gallery, preview, semantic/filename ranking, empty states, incremental indexing, restart persistence, HEIC, library rename, settings, develop (GPU identity, exposure, history, preview = export, originals protected), renditions, culling, filters, collections, backend shutdown.');
+  // Batch export into a folder: every selected photo, never overwriting.
+  const exportDir = path.join(temp, 'exports');
+  await mkdir(exportDir);
+  await writeFile(path.join(exportDir, 'dog.jpg'), 'existing file');
+  await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, exportDir);
+  await page.keyboard.press('Meta+a');
+  const selectedCount = await page.locator('.photo-card.selected').count();
+  await page.getByRole('button', { name: 'Export…' }).click();
+  await page.getByRole('button', { name: 'Choose folder & export' }).click();
+  await expect(page.getByText(new RegExp(`${selectedCount} of ${selectedCount} exported`))).toBeVisible({ timeout: 180000 });
+  const exportedFiles = (await readdir(exportDir)).sort();
+  assert.ok(exportedFiles.includes('dog-2.jpg'), `existing file must not be overwritten: ${exportedFiles}`);
+  assert.equal((await readFile(path.join(exportDir, 'dog.jpg'), 'utf8')), 'existing file');
+  assert.equal(exportedFiles.length, selectedCount + 1);
+  await page.getByRole('button', { name: 'Done' }).click();
+  console.log('PASS: offline real-model Electron flow, secure IPC, token enforcement, gallery, preview, semantic/filename ranking, empty states, incremental indexing, restart persistence, HEIC, library rename, settings, develop (GPU identity, exposure, history, preview = export, 16-bit TIFF, originals protected), renditions, culling, filters, collections, batch export, backend shutdown.');
   assert.ok((await stat(path.join(temp, 'state/shotcheck.sqlite3'))).size > 0);
 } finally {
   if (app) await app.close();

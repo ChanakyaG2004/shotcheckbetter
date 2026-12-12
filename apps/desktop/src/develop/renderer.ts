@@ -240,6 +240,45 @@ export class DevelopRenderer {
     return output;
   }
 
+  /** Like renderPixels, but in 32-bit float (for 16-bit TIFF): top-down RGB, 0..1 encoded sRGB. */
+  renderFloat(settings: EditSettings, width: number, height: number, tileSize = 2048, onProgress?: (done: number) => void): Float32Array {
+    const { gl } = this;
+    if (!this.mipmaps) throw new Error('16-bit export needs GPU float render targets, which this Mac does not provide.');
+    const output = new Float32Array(width * height * 3);
+    const size = Math.min(tileSize, Math.max(width, height));
+    const texture = gl.createTexture()!;
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, size, size);
+    const framebuffer = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    const tile = new Float32Array(size * size * 4);
+    const tiles = Math.ceil(width / size) * Math.ceil(height / size);
+    let done = 0;
+    try {
+      for (let y0 = 0; y0 < height; y0 += size) {
+        for (let x0 = 0; x0 < width; x0 += size) {
+          const w = Math.min(size, width - x0), h = Math.min(size, height - y0);
+          this.draw(settings, [w, h], [x0 / width, y0 / height, (x0 + w) / width, (y0 + h) / height], {});
+          gl.readPixels(0, 0, w, h, gl.RGBA, gl.FLOAT, tile);
+          for (let row = 0; row < h; row++) {
+            const from = (h - 1 - row) * w * 4, to = ((y0 + row) * width + x0) * 3;
+            for (let x = 0; x < w; x++) {
+              output[to + x * 3] = tile[from + x * 4]; output[to + x * 3 + 1] = tile[from + x * 4 + 1]; output[to + x * 3 + 2] = tile[from + x * 4 + 2];
+            }
+          }
+          onProgress?.(++done / tiles);
+        }
+      }
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteFramebuffer(framebuffer);
+      gl.deleteTexture(texture);
+    }
+    return output;
+  }
+
   histogram(settings: EditSettings, bins = 64): Histogram {
     if (!this.source) throw new Error('No photo loaded.');
     const full = croppedSize(settings, this.source.width, this.source.height);

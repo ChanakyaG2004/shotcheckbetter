@@ -14,7 +14,8 @@ import { ToneCurveEditor } from '../components/develop/ToneCurveEditor';
 import { autoTone } from '../develop/auto';
 import { settingsClipboard } from '../develop/clipboard';
 import { neutralise } from '../develop/color';
-import { exportJpeg } from '../develop/exportImage';
+import { DEFAULT_EXPORT, EXTENSIONS, exportPhoto, type ExportOptions } from '../develop/exportImage';
+import { ExportOptionsForm } from '../components/ExportOptionsForm';
 import { renderRendition, uploadRendition } from '../develop/rendition';
 import { catalogEvents, setCulling, type CullingPatch } from '../services/catalog';
 import { CullingControls } from '../components/Culling';
@@ -31,9 +32,6 @@ import { useEdit } from '../develop/useEdit';
 import { request } from '../services/api';
 import type { Photo } from '../types/api';
 
-const SIZES: { label: string; value: number | null }[] = [
-  { label: 'Full size', value: null }, { label: 'Long edge 4096 px', value: 4096 }, { label: 'Long edge 2048 px', value: 2048 },
-];
 const ASPECTS: { label: string; value: string }[] = [
   { label: 'Free', value: 'free' }, { label: 'Original', value: 'original' }, { label: '1 : 1', value: '1' }, { label: '4 : 5', value: '0.8' },
   { label: '5 : 7', value: '0.7142857' }, { label: '2 : 3', value: '0.6666667' }, { label: '3 : 4', value: '0.75' }, { label: '9 : 16', value: '0.5625' },
@@ -60,8 +58,7 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
   const [dialog, setDialog] = useState<null | 'copy' | 'save-preset'>(null);
   const [clipboard, setClipboard] = useState(settingsClipboard.get());
   const [problem, setProblem] = useState('');
-  const [exportSize, setExportSize] = useState<number | null>(null);
-  const [quality, setQuality] = useState(0.92);
+  const [exportOptions, setExportOptions] = useState<ExportOptions>(DEFAULT_EXPORT);
   const [exportStatus, setExportStatus] = useState('');
   const [exporting, setExporting] = useState(false);
   const onError = useCallback((message: string) => setProblem(message), []);
@@ -197,9 +194,10 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
   async function runExport() {
     setExporting(true); setExportStatus('');
     try {
-      const bytes = await exportJpeg(photo.id, draft, { quality, longEdge: exportSize }, setExportStatus);
+      const bytes = await exportPhoto(photo.id, draftRef.current, exportOptions, setExportStatus, renderer.current ?? undefined);
       const stem = photo.filename.replace(/\.[^.]+$/, '');
-      const saved = await window.shotcheck.exportImage(bytes, `${stem}-edited.jpg`);
+      const saved = await window.shotcheck.exportImage(bytes, `${stem}-edited.${EXTENSIONS[exportOptions.format]}`);
+      if (renderer.current && source) renderer.current.setSource(source); // restore the preview source
       setExportStatus(saved ? `Exported to ${saved}` : 'Export cancelled.');
     } catch (e) { setExportStatus(e instanceof Error ? e.message : 'Export failed.'); }
     finally { setExporting(false); }
@@ -316,15 +314,8 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
             onInput={v => setCrop({ ...draft.crop, angle: v }, '', false)} onCommit={v => setCrop({ ...draft.crop, angle: v }, `Straighten ${v.toFixed(1)}°`)} />
         </Panel>
         <Panel title="Export">
-          <div className="export-options">
-            <select aria-label="Export size" value={exportSize ?? ''} onChange={e => setExportSize(e.target.value ? Number(e.target.value) : null)}>
-              {SIZES.map(size => <option key={size.label} value={size.value ?? ''}>{size.label}</option>)}
-            </select>
-            <select aria-label="JPEG quality" value={quality} onChange={e => setQuality(Number(e.target.value))}>
-              <option value={0.92}>High quality</option><option value={0.8}>Medium quality</option>
-            </select>
-          </div>
-          <button className="primary" onClick={() => void runExport()} disabled={exporting || !edit}>{exporting ? 'Exporting…' : 'Export JPEG'}</button>
+          <ExportOptionsForm options={exportOptions} onChange={setExportOptions} />
+          <button className="primary" onClick={() => void runExport()} disabled={exporting || !edit}>{exporting ? 'Exporting…' : 'Export photo'}</button>
           {exportStatus && <p className="muted export-status" role="status">{exportStatus}</p>}
         </Panel>
       </aside>

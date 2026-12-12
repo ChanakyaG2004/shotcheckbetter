@@ -12,6 +12,7 @@ from shotcheck import __version__
 from shotcheck.api.catalog import router as catalog_router
 from shotcheck.api.develop import router as develop_router
 from shotcheck.api.edits import router as edits_router
+from shotcheck.api.export import router as export_router
 from shotcheck.api.health import router as health_router
 from shotcheck.api.indexing import router as indexing_router
 from shotcheck.api.libraries import router as libraries_router
@@ -92,6 +93,7 @@ def create_app(
     app.include_router(develop_router)
     app.include_router(presets_router)
     app.include_router(catalog_router)
+    app.include_router(export_router)
 
     @app.exception_handler(AppError)
     async def app_error(_request: Request, exc: AppError) -> JSONResponse:

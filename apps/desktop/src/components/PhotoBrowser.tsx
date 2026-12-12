@@ -4,6 +4,7 @@ import { request } from '../services/api';
 import { addToCollection, catalogEvents, removeFromCollection, setCulling, type CullingPatch } from '../services/catalog';
 import type { Collection, ColorLabel, Flag, Photo } from '../types/api';
 import { CullingControls, LABELS } from './Culling';
+import { BatchExportDialog } from './BatchExportDialog';
 import { PhotoDetail } from './PhotoDetail';
 import { PhotoGrid } from './PhotoGrid';
 
@@ -26,6 +27,7 @@ export function PhotoBrowser({ photos: source, onEdit, collectionId, children }:
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [collections, setCollections] = useState<Collection[]>([]);
   const [status, setStatus] = useState('');
+  const [exporting, setExporting] = useState(false);
   const [clipboard, setClipboard] = useState(settingsClipboard.get());
   useEffect(() => settingsClipboard.subscribe(() => setClipboard(settingsClipboard.get())), []);
   useEffect(() => { request<Collection[]>('/api/collections').then(setCollections).catch(() => {}); }, []);
@@ -141,12 +143,14 @@ export function PhotoBrowser({ photos: source, onEdit, collectionId, children }:
       </select>
       {collectionId && <button onClick={() => void removeFromCollection(collectionId, [...selected]).then(() => { catalogEvents.emit(); setSelected(new Set()); })}>Remove from collection</button>}
       <button onClick={() => void paste()} disabled={!clipboard} title={clipboard ? 'Apply copied develop settings' : 'Copy settings in Develop first (⇧⌘C)'}>Paste settings</button>
+      <button onClick={() => setExporting(true)}>Export…</button>
       {selected.size === 1 && onEdit && <button className="primary" onClick={() => onEdit(chosen[0], photos)}>Edit</button>}
       <button className="link-button" onClick={() => setSelected(new Set())}>Clear</button>
     </div>}
     {status && <p className="muted selection-status" role="status">{status}</p>}
     <PhotoGrid photos={photos} selected={selected} focused={focused} onClick={click} onOpen={photo => { setFocused(photo.id); setPreviewId(photo.id); }} />
     {children}
+    {exporting && <BatchExportDialog photos={chosen} onClose={() => setExporting(false)} />}
     {preview >= 0 && <PhotoDetail photo={photos[preview]} position={preview} count={photos.length}
       onClose={() => setPreviewId(null)}
       onPrevious={() => setPreviewId(photos[preview - 1]?.id ?? previewId)} onNext={() => setPreviewId(photos[preview + 1]?.id ?? previewId)}
