@@ -10,6 +10,9 @@ import { HistoryPanel } from '../components/develop/HistoryPanel';
 import { MaskOverlay, type BrushOptions, type Creation, type ObjectPrompt } from '../components/develop/MaskOverlay';
 import { MasksPanel, type AiSelection } from '../components/develop/MasksPanel';
 import { RemovePanel, type RemovalSession } from '../components/develop/RemovePanel';
+import { CommandBar } from '../components/develop/CommandBar';
+import { parseCommand } from '../develop/commands';
+import { applyProposal, prepare, type Step } from '../develop/commandPlan';
 import { addRetouch, emptySelection, generateRemoval, newRetouchId, REMOVAL_ID, removalName, updateRetouch } from '../develop/removal';
 import { Panel } from '../components/develop/Panel';
 import { PresetsPanel } from '../components/develop/PresetsPanel';
@@ -83,6 +86,11 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
   removalRef.current = removal;
   const [removalTool, setRemovalTool] = useState<MaskTool | null>(null);
   const [removeWorking, setRemoveWorking] = useState('');
+  // Natural-language edits: a proposal previewed on the photo until applied or cancelled (I4).
+  const [proposal, setProposal] = useState<{ text: string; steps: Step[] } | null>(null);
+  const [proposalWorking, setProposalWorking] = useState('');
+  const [proposalMask, setProposalMask] = useState(true);
+  const commandInput = useRef<HTMLInputElement>(null);
   const onError = useCallback((message: string) => setProblem(message), []);
   const onRenderer = useCallback((r: DevelopRenderer | null) => { renderer.current = r; }, []);
   useEffect(() => settingsClipboard.subscribe(() => setClipboard(settingsClipboard.get())), []);
@@ -218,6 +226,27 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
     finally { setRemoveWorking(''); }
   }
 
+  async function previewCommand(text: string) {
+    const commands = parseCommand(text);
+    if (!commands.length) return;
+    setCreation(null); selectMask(null, null); endRemoval(); setCropMode(false); setProblem('');
+    setProposalWorking('Reading your request…');
+    try {
+      const steps = await prepare(photo.id, commands, draftRef.current, { width: photo.width, height: photo.height }, setProposalWorking);
+      setProposalMask(true);
+      setProposal({ text, steps });
+    } catch (e) { setProblem(e instanceof Error ? e.message : 'That edit could not be prepared.'); }
+    finally { setProposalWorking(''); }
+  }
+  function applyCommand() {
+    if (!proposal) return;
+    const { steps, text } = proposal;
+    const { maskIds } = applyProposal(draftRef.current, steps);
+    save(d => applyProposal(d, steps).settings, `“${text}”`);
+    setProposal(null);
+    if (maskIds.length) selectMask(maskIds[maskIds.length - 1], null);
+  }
+
   function startTool(tool: Creation['tool']) {
     if (removalRef.current) return;
     setTool('hand'); setCropMode(false);
@@ -225,7 +254,8 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
   }
 
   const presets: Preset[] = useMemo(() => userPresets.map(p => ({ id: p.id, name: p.name, groups: p.groups, patch: pickGroups(p.settings, p.groups) })), [userPresets]);
-  const shown = hoverPreset ? applyPreset(draft, hoverPreset) : draft;
+  const proposed = proposal ? applyProposal(draft, proposal.steps) : null;
+  const shown = proposed ? proposed.settings : hoverPreset ? applyPreset(draft, hoverPreset) : draft;
   const before = compare === 'off' ? null : { ...DEFAULT_SETTINGS, crop: draft.crop };
   const source = full ?? proxy;
 
@@ -276,6 +306,9 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
       if (command && event.shiftKey && key === 'c') { event.preventDefault(); setDialog('copy'); return; }
       if (command && event.shiftKey && key === 'v') { event.preventDefault(); paste(); return; }
       if (command) return;
+      if (event.key === 'Escape' && proposal) { setProposal(null); return; }
+      if (event.key === '/' && !proposal) { event.preventDefault(); commandInput.current?.focus(); return; }
+      if (proposal) return; // reviewing a proposal: other shortcuts would change what is being previewed
       if (event.key === 'Escape' && removal) { if (removalTool) setRemovalTool(null); else endRemoval(); return; }
       if (key === 'q' && !removal && aiStatus?.remove) { startRemoval(); return; }
       if (removal && removalTool === 'brush' && (event.key === '[' || event.key === ']')) {
@@ -372,11 +405,13 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
         </Panel>
       </aside>
       <div className="develop-centre">
+        <CommandBar ref={commandInput} working={proposalWorking} proposal={proposal} showMask={proposalMask} disabled={!edit}
+          onSubmit={text => void previewCommand(text)} onApply={applyCommand} onCancel={() => setProposal(null)} onShowMask={setProposalMask} />
         <DevelopCanvas source={source} fullSize={{ width: photo.width, height: photo.height }} settings={withSelection(shown)} before={before} split={compare === 'split'}
           cropMode={cropMode} clipWarning={clipWarning} zoom={zoom} tool={tool} onZoom={setZoom} onNeedFullResolution={needFull} busy={exporting}
           onPick={pick} onRenderer={onRenderer} onHistogram={setHistogram} onError={onError}
-          showMask={removal ? REMOVAL_ID : maskLayer && (maskOverlay || maskInteracting) ? maskLayer : null} maskInteractive={maskInteracting}>
-          {view => cropMode
+          showMask={proposed ? (proposalMask ? proposed.maskIds[0] ?? null : null) : removal ? REMOVAL_ID : maskLayer && (maskOverlay || maskInteracting) ? maskLayer : null} maskInteractive={maskInteracting}>
+          {view => proposal ? null : cropMode
             ? <CropOverlay crop={draft.crop} aspect={aspectValue} source={{ width: photo.width, height: photo.height }}
                 onChange={crop => setDraft(d => ({ ...d, crop }))} onCommit={crop => save(d => ({ ...d, crop }), 'Crop')} />
             : removal && compare === 'off' ? <MaskOverlay view={view} fullSize={{ width: photo.width, height: photo.height }}

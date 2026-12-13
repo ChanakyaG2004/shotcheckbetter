@@ -291,6 +291,32 @@ try {
   ].join('\n'), plain, removed, JSON.stringify(fill.box)]).toString());
   assert.ok(outside.changed > 200, `the removal changed nothing: ${JSON.stringify(outside)}`);
   assert.equal(outside.outside, 0, `pixels outside the removal changed: ${JSON.stringify(outside)}`);
+  // Natural-language edits: parsed locally, previewed with the AI mask, applied only on confirm.
+  const command = page.getByLabel('Describe an edit');
+  const proposalCard = page.getByRole('group', { name: 'Proposed edit' });
+  await page.keyboard.press('/');
+  await expect(command).toBeFocused();
+  await command.fill('blur the background');
+  await page.getByRole('button', { name: 'Preview' }).click();
+  await expect(proposalCard.getByText(/Blurring is not supported yet/)).toBeVisible({ timeout: 30000 });
+  await expect(proposalCard.getByRole('button', { name: 'Apply' })).toBeDisabled();
+  await proposalCard.getByRole('button', { name: 'Cancel' }).click();
+  const beforeCommand = await page.locator('.history button.current').textContent();
+  await command.fill('brighten the dog a little and make the background darker');
+  await page.getByRole('button', { name: 'Preview' }).click();
+  await expect(proposalCard.getByText(/“dog” \(.*%.*\): Exposure \+0\.25/)).toBeVisible({ timeout: 120000 });
+  await expect(proposalCard.getByText(/Background \(6\d\.\d% of the photo\): Exposure −0\.50/)).toBeVisible();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: path.join(root, 'artifacts/e2e-command.png') });
+  await page.keyboard.press('Escape');
+  await expect(proposalCard).toHaveCount(0);
+  await expect(page.locator('.history button.current')).toHaveText(beforeCommand); // nothing saved
+  await command.fill('brighten the dog a little and make the background darker');
+  await page.getByRole('button', { name: 'Preview' }).click();
+  await proposalCard.getByRole('button', { name: 'Apply' }).click({ timeout: 120000 });
+  await expect(page.locator('.history button.current')).toHaveText('“brighten the dog a little and make the background darker”');
+  const commanded = (await api(`/api/photos/${dogEdit.photo_id}/edits`))[0].settings.masks;
+  assert.deepEqual(commanded.map(m => [m.name, m.invert, m.adjustments.exposure]), [['“dog”', false, 0.25], ['Background', true, -0.5]]);
   await page.locator('.export-form select').first().selectOption('jpeg');
   // Library: the edited photo's thumbnail becomes a GPU rendition; keyboard culling; filters; collections.
   await page.getByRole('button', { name: '← Library' }).click();
@@ -330,7 +356,7 @@ try {
   assert.equal((await readFile(path.join(exportDir, 'dog.jpg'), 'utf8')), 'existing file');
   assert.equal(exportedFiles.length, selectedCount + 1);
   await page.getByRole('button', { name: 'Done' }).click();
-  console.log('PASS: offline real-model Electron flow, secure IPC, token enforcement, gallery, preview, semantic/filename ranking, empty states, incremental indexing, restart persistence, HEIC, library rename, settings, develop (GPU identity, exposure, history, preview = export, 16-bit TIFF, originals protected), masks (radial local, preview = export, brush, AI subject), AI removal (only the selection changes in export, fills, protection), renditions, culling, filters, collections, batch export, backend shutdown.');
+  console.log('PASS: offline real-model Electron flow, secure IPC, token enforcement, gallery, preview, semantic/filename ranking, empty states, incremental indexing, restart persistence, HEIC, library rename, settings, develop (GPU identity, exposure, history, preview = export, 16-bit TIFF, originals protected), masks (radial local, preview = export, brush, AI subject), AI removal (only the selection changes in export, fills, protection), natural-language edits (unsupported, preview, cancel, apply), renditions, culling, filters, collections, batch export, backend shutdown.');
   assert.ok((await stat(path.join(temp, 'state/shotcheck.sqlite3'))).size > 0);
 } finally {
   if (app) await app.close();

@@ -255,6 +255,24 @@ progress { width: 100%; height: 8px; accent-color: var(--hover-border); margin: 
 .spinner { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+/* ---- Natural-language edits ---- */
+.command-bar { position: relative; flex: none; display: grid; gap: 6px; }
+.command-bar form { display: flex; gap: 6px; align-items: center; padding: 4px 4px 4px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.command-bar form:focus-within { border-color: var(--focus); box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 30%, transparent); }
+.command-icon { color: var(--brand-dot); }
+.command-bar input { flex: 1; min-width: 0; border: 0; background: none; color: inherit; font-size: 14px; padding: 6px 0; outline: none; }
+.command-bar form button { padding: 6px 14px; }
+.command-proposal { position: absolute; z-index: 5; top: calc(100% + 6px); right: 8px; width: min(440px, calc(100% - 16px)); display: grid; gap: 8px;
+  padding: 12px 14px; border: 1px solid var(--panel-border); border-radius: 10px; background: var(--surface); box-shadow: 0 10px 30px rgb(0 0 0 / .25); }
+.command-title { margin: 0; font-weight: 600; }
+.command-proposal ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; font-size: 13px; }
+.command-proposal li { display: flex; gap: 8px; align-items: baseline; }
+.command-step-icon { width: 16px; flex: none; text-align: center; color: var(--accent); }
+.command-proposal li.failed { color: var(--error-text); }
+.command-proposal li.failed .command-step-icon { color: var(--error-text); font-weight: 700; }
+.command-actions { display: flex; gap: 8px; align-items: center; }
+.command-actions .spacer { flex: 1; }
+.command-actions .check { display: flex; gap: 6px; align-items: center; font-size: 12px; }
 /* ---- Remove (AI retouch) ---- */
 .removal, .removal-session { display: grid; gap: 8px; }
 .removal-session { padding: 8px; border: 1px solid var(--panel-border); border-radius: 8px; background: var(--hover-bg); }
