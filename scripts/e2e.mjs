@@ -252,6 +252,46 @@ try {
   const subject = dogEdit.settings.masks.find(m => m.name === 'Subject').components[0];
   assert.equal(subject.kind, 'bitmap');
   assert.equal((await fetch(`${connection.baseUrl}/api/mask-assets/${subject.asset}`, { headers: { Authorization: `Bearer ${connection.token}` } })).status, 200);
+  // Remove: AI removal changes only the selected area, through the whole editor pipeline (I1),
+  // with three fills to choose from; protection of people/animals runs with the real models.
+  await page.getByRole('button', { name: 'Reset all' }).click();
+  await expect(page.locator('.history button.current')).toHaveText('Reset all');
+  await page.locator('.export-form select').first().selectOption('png');
+  const exportAs = async name => {
+    const file = path.join(temp, name);
+    await app.evaluate(({ dialog }, target) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: target }); }, file);
+    await page.getByRole('button', { name: 'Export photo' }).click();
+    await expect(page.getByText(new RegExp(`Exported to .*${name}`))).toBeVisible({ timeout: 90000 });
+    return file;
+  };
+  const plain = await exportAs('dog-plain.png');
+  await page.keyboard.press('q');
+  await expect(page.getByText(/Select what to remove/)).toBeVisible();
+  await page.locator('.removal-tools').getByRole('button', { name: 'Brush' }).click();
+  const removeArea = await page.getByTestId('mask-overlay').boundingBox();
+  await page.mouse.move(removeArea.x + removeArea.width * 0.06, removeArea.y + removeArea.height * 0.88); await page.mouse.down();
+  await page.mouse.move(removeArea.x + removeArea.width * 0.2, removeArea.y + removeArea.height * 0.9, { steps: 10 }); await page.mouse.up();
+  await expect(page.locator('.removal-session .mask-components li')).toHaveCount(1);
+  await page.locator('.removal-actions').getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(page.locator('.history button.current')).toHaveText('Remove (brushed)', { timeout: 300000 });
+  await page.getByRole('group', { name: 'Remove (brushed) fill' }).getByRole('button', { name: '2' }).click();
+  await expect(page.locator('.history button.current')).toHaveText('Removal fill 2');
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: path.join(root, 'artifacts/e2e-remove.png') });
+  const removed = await exportAs('dog-removed.png');
+  const removalEdit = (await api(`/api/photos/${dogEdit.photo_id}/edits`))[0];
+  const fill = removalEdit.settings.retouch[0].variants[1];
+  const outside = JSON.parse(execFileSync(python, ['-c', [
+    'import sys, json, numpy as np', 'from PIL import Image',
+    'a = np.asarray(Image.open(sys.argv[1]).convert("RGB")); b = np.asarray(Image.open(sys.argv[2]).convert("RGB"))',
+    'h, w = a.shape[:2]; u0, v0, u1, v1 = json.loads(sys.argv[3])',
+    'inside = np.zeros((h, w), bool); inside[round(v0*h):round(v1*h), round(u0*w):round(u1*w)] = True',
+    'diff = (a != b).any(-1)',
+    'print(json.dumps({"changed": int(diff.sum()), "outside": int((diff & ~inside).sum())}))',
+  ].join('\n'), plain, removed, JSON.stringify(fill.box)]).toString());
+  assert.ok(outside.changed > 200, `the removal changed nothing: ${JSON.stringify(outside)}`);
+  assert.equal(outside.outside, 0, `pixels outside the removal changed: ${JSON.stringify(outside)}`);
+  await page.locator('.export-form select').first().selectOption('jpeg');
   // Library: the edited photo's thumbnail becomes a GPU rendition; keyboard culling; filters; collections.
   await page.getByRole('button', { name: '← Library' }).click();
   const dogId = (await api(`/api/libraries/${libraryId}/photos?limit=200`)).items.find(p => p.filename === 'dog.jpg').id;
@@ -290,7 +330,7 @@ try {
   assert.equal((await readFile(path.join(exportDir, 'dog.jpg'), 'utf8')), 'existing file');
   assert.equal(exportedFiles.length, selectedCount + 1);
   await page.getByRole('button', { name: 'Done' }).click();
-  console.log('PASS: offline real-model Electron flow, secure IPC, token enforcement, gallery, preview, semantic/filename ranking, empty states, incremental indexing, restart persistence, HEIC, library rename, settings, develop (GPU identity, exposure, history, preview = export, 16-bit TIFF, originals protected), masks (radial local, preview = export, brush, AI subject), renditions, culling, filters, collections, batch export, backend shutdown.');
+  console.log('PASS: offline real-model Electron flow, secure IPC, token enforcement, gallery, preview, semantic/filename ranking, empty states, incremental indexing, restart persistence, HEIC, library rename, settings, develop (GPU identity, exposure, history, preview = export, 16-bit TIFF, originals protected), masks (radial local, preview = export, brush, AI subject), AI removal (only the selection changes in export, fills, protection), renditions, culling, filters, collections, batch export, backend shutdown.');
   assert.ok((await stat(path.join(temp, 'state/shotcheck.sqlite3'))).size > 0);
 } finally {
   if (app) await app.close();

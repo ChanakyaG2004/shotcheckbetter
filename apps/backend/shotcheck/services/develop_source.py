@@ -49,9 +49,18 @@ REC709_LUMA = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
 
 
 def srgb_to_linear(encoded: NDArray[np.float32]) -> NDArray[np.float32]:
-    return np.where(
-        encoded <= 0.04045, encoded / 12.92, ((encoded + 0.055) / 1.055) ** 2.4
-    ).astype(np.float32)
+    return np.where(encoded <= 0.04045, encoded / 12.92, ((encoded + 0.055) / 1.055) ** 2.4).astype(
+        np.float32
+    )
+
+
+def linear_to_srgb8(linear: NDArray[np.floating]) -> NDArray[np.uint8]:
+    """Scene-linear (clipped to 0..1) → 8-bit sRGB, the neutral rendering the models see."""
+    clipped = np.clip(np.asarray(linear, dtype=np.float32), 0, 1)
+    encoded = np.where(
+        clipped <= 0.0031308, clipped * 12.92, 1.055 * np.power(clipped, 1 / 2.4) - 0.055
+    )
+    return np.clip(np.rint(encoded * 255), 0, 255).astype(np.uint8)
 
 
 def _decode_raw(path: Path) -> NDArray[np.float32]:
@@ -121,8 +130,7 @@ class DevelopSourceService:
 
     def cache_path(self, library_id: str, source: PhotoMetadata, size: Size) -> Path:
         key = hashlib.sha256(
-            f"v{CACHE_VERSION}:{source.path}:{source.file_size}:{source.modified_at}:{size}"
-            .encode()
+            f"v{CACHE_VERSION}:{source.path}:{source.file_size}:{source.modified_at}:{size}".encode()
         ).hexdigest()
         return self.cache_dir / library_id / f"{key}.scf"
 
@@ -145,8 +153,12 @@ class DevelopSourceService:
             finally:
                 Path(temp_name).unlink(missing_ok=True)
         logger.info(
-            "Develop source %s (%s) %dx%d in %.2fs", source.path.name, size,
-            linear.shape[1], linear.shape[0], perf_counter() - started,
+            "Develop source %s (%s) %dx%d in %.2fs",
+            source.path.name,
+            size,
+            linear.shape[1],
+            linear.shape[0],
+            perf_counter() - started,
         )
         return data
 
@@ -157,9 +169,17 @@ class DevelopSourceService:
             return
         with database.session() as session:
             keep = {
-                self.cache_path(library_id, PhotoMetadata(
-                    Path(photo.path), photo.filename, photo.extension, photo.file_size,
-                    photo.modified_at), "proxy")
+                self.cache_path(
+                    library_id,
+                    PhotoMetadata(
+                        Path(photo.path),
+                        photo.filename,
+                        photo.extension,
+                        photo.file_size,
+                        photo.modified_at,
+                    ),
+                    "proxy",
+                )
                 for photo in session.scalars(select(Photo).where(Photo.library_id == library_id))
             }
         for cached in directory.glob("*.scf"):

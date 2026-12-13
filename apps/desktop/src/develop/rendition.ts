@@ -4,6 +4,7 @@ import { croppedSize, DevelopRenderer } from './renderer';
 import { normalise, type EditSettings } from './settings';
 import { loadSource } from './source';
 import { loadMaskBitmaps } from './maskAssets';
+import { loadPatches } from './retouch';
 
 const PREVIEW_EDGE = 1600, THUMB_EDGE = 512;
 
@@ -58,8 +59,9 @@ export function startRenditionWorker(isPaused: () => boolean): () => void {
           const edit = await authorised(`/api/edits/${item.edit_id}`) as EditSnapshot;
           const source = await loadSource(item.photo_id, 'proxy');
           renderer ??= new DevelopRenderer(new OffscreenCanvas(1, 1));
-          renderer.setSource(source);
           const settings = normalise(edit.settings);
+          renderer.setRetouch(await loadPatches(settings.retouch));
+          renderer.setSource(source);
           renderer.setMasks(settings.masks, await loadMaskBitmaps(settings.masks));
           await uploadRendition(edit.id, edit.revision, await renderRendition(renderer, settings));
         }

@@ -42,6 +42,7 @@ class RetouchResult:
     changed: Mask  # pixels that may differ from the input (grown mask ∪ band)
     alpha: NDArray[np.float32]  # blend weight used for each pixel (0 = original)
     crop: tuple[int, int, int, int]  # top, left, bottom, right given to the model
+    patch: RGB  # the model's fill for the crop, before blending (crop-sized)
 
 
 def dilate(mask: Mask, radius: int) -> Mask:
@@ -142,4 +143,4 @@ def remove_region(
     weight = alpha[top:bottom, left:right][touched][:, None]
     blended = weight * patch[touched].astype(np.float32) + (1 - weight) * region[touched]
     window[touched] = np.clip(np.rint(blended), 0, 255).astype(np.uint8)
-    return RetouchResult(output, changed, alpha, crop)
+    return RetouchResult(output, changed, alpha, crop, patch)

@@ -214,6 +214,46 @@ class MaskLayer(Strict):
     adjustments: LocalAdjustments = LocalAdjustments()
 
 
+Asset = Field(pattern=r"^[0-9a-f]{24}$")
+
+
+class RetouchVariant(Strict):
+    """One generated fill: an RGB patch and its blend weights over ``box`` (source-normalised
+    u0, v0, u1, v1 of the full-resolution photo). Linear value = linear(patch) × scale."""
+
+    patch: str = Asset
+    alpha: str = Asset
+    box: tuple[float, float, float, float]
+    scale: float = Field(default=1, ge=1, le=1000)
+
+    @field_validator("box")
+    @classmethod
+    def valid_box(cls, box: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+        u0, v0, u1, v1 = box
+        if not (0 <= u0 < u1 <= 1 and 0 <= v0 < v1 <= 1):
+            raise ValueError("A retouch box must lie inside the photo.")
+        return box
+
+
+class RetouchLayer(Strict):
+    """An AI removal. Applied to the photo itself, before crop and every adjustment."""
+
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,40}$")
+    name: str = Field(default="Remove", min_length=1, max_length=80)
+    enabled: bool = True
+    components: list[MaskComponent] = Field(default_factory=list, max_length=50)  # the selection
+    protect_subjects: bool = True
+    variants: list[RetouchVariant] = Field(min_length=1, max_length=3)
+    selected: int = Field(default=0, ge=0)
+    model: str = Field(default="", max_length=80)
+
+    @model_validator(mode="after")
+    def selected_exists(self) -> "RetouchLayer":
+        if self.selected >= len(self.variants):
+            raise ValueError("The selected variant does not exist.")
+        return self
+
+
 class EditSettings(Strict):
     version: Literal[2] = 2
     basic: BasicSettings = BasicSettings()
@@ -224,13 +264,14 @@ class EditSettings(Strict):
     effects: EffectsSettings = EffectsSettings()
     crop: CropSettings = CropSettings()
     masks: list[MaskLayer] = Field(default_factory=list, max_length=8)
+    retouch: list[RetouchLayer] = Field(default_factory=list, max_length=16)
 
-    @field_validator("masks")
+    @field_validator("masks", "retouch")
     @classmethod
-    def unique_ids(cls, masks: list[MaskLayer]) -> list[MaskLayer]:
+    def unique_ids(cls, masks: list[Any]) -> list[Any]:
         ids = [mask.id for mask in masks]
         if len(ids) != len(set(ids)):
-            raise ValueError("Mask ids must be unique.")
+            raise ValueError("Layer ids must be unique.")
         return masks
 
     @model_validator(mode="before")

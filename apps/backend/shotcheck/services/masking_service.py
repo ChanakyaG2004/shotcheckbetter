@@ -14,7 +14,7 @@ from PIL import Image
 
 from shotcheck.core.errors import AppError
 from shotcheck.services.detection import Detection, DetectionService
-from shotcheck.services.develop_source import DevelopSourceService, decode
+from shotcheck.services.develop_source import DevelopSourceService, decode, linear_to_srgb8
 from shotcheck.services.scanner import PhotoMetadata
 from shotcheck.services.segmentation import Point, SegmentationService
 
@@ -33,16 +33,18 @@ class Selection:
 
 
 class MaskAssets:
-    """Content-addressed 8-bit grayscale PNG masks."""
+    """Content-addressed PNGs: 8-bit grayscale masks, and RGB retouch patches."""
 
     def __init__(self, directory: Path):
         self.directory = directory
         self.directory.mkdir(parents=True, exist_ok=True)
 
-    def save(self, mask: NDArray[np.uint8]) -> str:
+    def save(self, pixels: NDArray[np.uint8]) -> str:
         buffer = io.BytesIO()
-        Image.fromarray(mask, "L").save(buffer, "PNG", optimize=True)
-        data = buffer.getvalue()
+        Image.fromarray(pixels, "L" if pixels.ndim == 2 else "RGB").save(buffer, "PNG")
+        return self.save_png(buffer.getvalue())
+
+    def save_png(self, data: bytes) -> str:
         asset = hashlib.sha256(data).hexdigest()[:24]
         target = self.path(asset)
         if not target.exists():
@@ -50,6 +52,13 @@ class MaskAssets:
             temporary.write_bytes(data)
             temporary.replace(target)
         return asset
+
+    def load(self, asset: str, mode: str = "L") -> NDArray[np.uint8]:
+        path = self.path(asset)
+        if not path.is_file():
+            raise AppError("A mask or retouch patch is missing. Re-create it.", 404)
+        with Image.open(path) as image:
+            return np.asarray(image.convert(mode))
 
     def path(self, asset: str) -> Path:
         if not (len(asset) == 24 and all(c in "0123456789abcdef" for c in asset)):
@@ -73,13 +82,9 @@ class MaskingService:
         """The proxy rendered neutrally to 8-bit sRGB (what the models see)."""
         key = f"{library_id}:{source.path}:{source.modified_at}"
         if key not in self._images:
-            linear = np.clip(
-                decode(self.develop.payload(library_id, source, "proxy")).astype(np.float32), 0, 1
+            self._images[key] = linear_to_srgb8(
+                decode(self.develop.payload(library_id, source, "proxy"))
             )
-            encoded = np.where(
-                linear <= 0.0031308, linear * 12.92, 1.055 * np.power(linear, 1 / 2.4) - 0.055
-            )
-            self._images[key] = np.clip(np.rint(encoded * 255), 0, 255).astype(np.uint8)
             while len(self._images) > 2:
                 self._images.popitem(last=False)
         return self._images[key]

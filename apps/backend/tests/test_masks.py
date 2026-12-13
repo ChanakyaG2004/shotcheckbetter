@@ -58,7 +58,11 @@ def test_click_box_and_describe_selections_become_mask_assets(tmp_path: Path) ->
         reindex(client, library_id)
         photo_id = client.get(f"/api/libraries/{library_id}/photos").json()["items"][0]["id"]
         base = f"/api/photos/{photo_id}/masks"
-        assert client.get("/api/masks/status").json() == {"segment": True, "describe": True}
+        assert client.get("/api/masks/status").json() == {
+            "segment": True,
+            "describe": True,
+            "remove": False,
+        }
 
         clicked = client.post(f"{base}/segment", json={"points": [{"u": 0.5, "v": 0.5}]}).json()
         assert (clicked["width"], clicked["height"]) == (200, 100)
@@ -86,7 +90,11 @@ def test_missing_models_explain_how_to_install(tmp_path: Path) -> None:
         library_id = add_library(client, folder)
         reindex(client, library_id)
         photo_id = client.get(f"/api/libraries/{library_id}/photos").json()["items"][0]["id"]
-        assert client.get("/api/masks/status").json() == {"segment": False, "describe": False}
+        assert client.get("/api/masks/status").json() == {
+            "segment": False,
+            "describe": False,
+            "remove": False,
+        }
         response = client.post(f"/api/photos/{photo_id}/masks/sky")
         assert response.status_code == 503 and "fetch:editing-models" in response.json()["detail"]
 

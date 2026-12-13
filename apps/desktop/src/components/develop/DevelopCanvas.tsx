@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { croppedSize, DevelopRenderer, type Histogram } from '../../develop/renderer';
 import { loadMaskBitmaps } from '../../develop/maskAssets';
 import { bitmapAssets, type Bitmap } from '../../develop/masks';
+import { activeVariants, loadPatches, type LoadedPatch } from '../../develop/retouch';
 import type { EditSettings } from '../../develop/settings';
 import type { DevelopSource } from '../../develop/source';
 
@@ -43,6 +44,7 @@ export function DevelopCanvas(props: Props) {
   const [centre, setCentre] = useState({ x: 0.5, y: 0.5 });
   const lastHistogram = useRef(0);
   const [bitmaps, setBitmaps] = useState<Map<string, Bitmap>>(new Map());
+  const [patches, setPatches] = useState<LoadedPatch[]>([]);
   const pan = useRef<{ x: number; y: number; start: { x: number; y: number }; moved: boolean } | null>(null);
 
   useLayoutEffect(() => {
@@ -74,6 +76,14 @@ export function DevelopCanvas(props: Props) {
     loadMaskBitmaps(settings.masks).then(map => { if (live) setBitmaps(map); }).catch(e => onError(e instanceof Error ? e.message : 'A mask could not be loaded.'));
     return () => { live = false; };
   }, [assetKey]);
+
+  // AI removals: decoded patches, composited into the source on the GPU.
+  const retouchKey = JSON.stringify(activeVariants(settings.retouch));
+  useEffect(() => {
+    let live = true;
+    loadPatches(settings.retouch).then(list => { if (live) setPatches(list); }).catch(e => onError(e instanceof Error ? e.message : 'A removal could not be loaded.'));
+    return () => { live = false; };
+  }, [retouchKey]);
 
   const shown = before && !split ? before : settings;
   const effectiveZoom: Zoom = cropMode ? 'fit' : zoom;
@@ -115,6 +125,7 @@ export function DevelopCanvas(props: Props) {
         width = Math.max(1, Math.round(display.width * ratio)); height = Math.max(1, Math.round(display.height * ratio));
       }
       // Masks belong to the edit; "before" draws without them (matched by layer id in the renderer).
+      active.setRetouch(before && !split ? [] : patches); // "before" shows the photo without removals
       active.setMasks(settings.masks, bitmaps, maskInteractive ? 1024 : 2048);
       const maskIndex = showMask && shown === settings ? active.maskIndex(showMask) : -1;
       // One draw: the edit, the "before" (toggle), or both halves (split).

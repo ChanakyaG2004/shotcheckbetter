@@ -73,13 +73,18 @@ def _service(request: Request) -> MaskingService:
 class MaskStatus(BaseModel):
     segment: bool  # click / box selection (SAM)
     describe: bool  # text, subject, sky (Grounding DINO + SAM)
+    remove: bool  # AI removal (LaMa)
 
 
 @router.get("/masks/status", response_model=MaskStatus)
 def status(request: Request) -> MaskStatus:
     service = _service(request)
     can_segment = service.segmenter is not None
-    return MaskStatus(segment=can_segment, describe=can_segment and service.detector is not None)
+    return MaskStatus(
+        segment=can_segment,
+        describe=can_segment and service.detector is not None,
+        remove=request.app.state.retouch.available,
+    )
 
 
 @router.post("/photos/{photo_id}/masks/segment", response_model=SelectionResponse)

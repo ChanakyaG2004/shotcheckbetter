@@ -36,9 +36,18 @@ export interface LocalAdjustments {
   temperature: number; tint: number; saturation: number; clarity: number; texture: number; dehaze: number; sharpness: number;
 }
 export interface MaskLayer { id: string; name: string; enabled: boolean; invert: boolean; amount: number; components: MaskComponent[]; adjustments: LocalAdjustments }
+/** An AI fill: RGB patch + blend weights over `box` (u0, v0, u1, v1 of the full-resolution
+ * source). Linear value = srgbToLinear(patch) × scale. */
+export interface RetouchVariant { patch: string; alpha: string; box: [number, number, number, number]; scale: number }
+/** An AI removal, applied to the photo itself before crop and every adjustment. */
+export interface RetouchLayer {
+  id: string; name: string; enabled: boolean; components: MaskComponent[]; protect_subjects: boolean;
+  variants: RetouchVariant[]; selected: number; model: string;
+}
+export const MAX_RETOUCH = 16;
 export interface EditSettings {
   version: 2; basic: BasicSettings; tone_curve: ToneCurve; color_mixer: ColorMixer; color_grading: ColorGrading;
-  detail: DetailSettings; effects: EffectsSettings; crop: CropSettings; masks: MaskLayer[];
+  detail: DetailSettings; effects: EffectsSettings; crop: CropSettings; masks: MaskLayer[]; retouch: RetouchLayer[];
 }
 export const MAX_MASKS = 8;
 export const DEFAULT_LOCAL: LocalAdjustments = {
@@ -71,7 +80,7 @@ export const DEFAULT_EFFECTS: EffectsSettings = {
 export const DEFAULT_CROP: CropSettings = { left: 0, top: 0, right: 1, bottom: 1, angle: 0, rotation: 0, flip_horizontal: false };
 export const DEFAULT_SETTINGS: EditSettings = {
   version: 2, basic: DEFAULT_BASIC, tone_curve: DEFAULT_TONE_CURVE, color_mixer: DEFAULT_COLOR_MIXER,
-  color_grading: DEFAULT_COLOR_GRADING, detail: DEFAULT_DETAIL, effects: DEFAULT_EFFECTS, crop: DEFAULT_CROP, masks: [],
+  color_grading: DEFAULT_COLOR_GRADING, detail: DEFAULT_DETAIL, effects: DEFAULT_EFFECTS, crop: DEFAULT_CROP, masks: [], retouch: [],
 };
 
 /** Upgrade older stored settings (v1: basic + crop) and fill any missing groups. */
@@ -86,6 +95,7 @@ export function normalise(settings: Partial<EditSettings> & { version?: number }
     effects: { ...DEFAULT_EFFECTS, ...settings.effects },
     crop: { ...DEFAULT_CROP, ...settings.crop },
     masks: (settings.masks ?? []).map(m => ({ ...m, adjustments: { ...DEFAULT_LOCAL, ...m.adjustments } })),
+    retouch: settings.retouch ?? [],
   };
 }
 
@@ -159,7 +169,7 @@ export function formatValue(spec: Pick<SliderSpec, 'step' | 'precision' | 'min'>
 
 const GROUP_TITLES: Record<string, string> = {
   basic: 'Basic', tone_curve: 'Tone curve', color_mixer: 'Colour mixer', color_grading: 'Colour grading',
-  detail: 'Detail', effects: 'Effects', crop: 'Crop', masks: 'Masks',
+  detail: 'Detail', effects: 'Effects', crop: 'Crop', masks: 'Masks', retouch: 'Remove',
 };
 
 /** History label for a change, e.g. "Exposure +0.50", "Tone curve", "Rotate 90°". */

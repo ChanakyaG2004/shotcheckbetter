@@ -3,6 +3,7 @@ import { croppedSize, DevelopRenderer } from './renderer';
 import { normalise, type EditSettings } from './settings';
 import { loadSource, type DevelopSource } from './source';
 import { loadMaskBitmaps } from './maskAssets';
+import { loadPatches } from './retouch';
 
 export type ExportFormat = 'jpeg' | 'tiff16' | 'png';
 export interface ExportOptions { format: ExportFormat; quality: number; longEdge: number | null; keepLocation: boolean }
@@ -35,6 +36,7 @@ export async function exportPhoto(photoId: string, settings: EditSettings, optio
   let session = '';
   let lastPercent = -5;
   try {
+    active.setRetouch(await loadPatches(normalise(settings).retouch)); // before the upload: one pass
     active.setSource(source);
     active.setMasks(normalise(settings).masks, await loadMaskBitmaps(normalise(settings).masks));
     performance.mark('export:source-ready');

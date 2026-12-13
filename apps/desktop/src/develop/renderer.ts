@@ -3,6 +3,7 @@ import { buildCurveLut, curveIsIdentity, LUT_SIZE } from './curve';
 import { COPY_FRAGMENT, FRAGMENT, VERTEX } from './shaders';
 import type { DevelopSource } from './source';
 import { composeLayer, gridSize, type Bitmap } from './masks';
+import { applyPatches, MAX_PATCH_UNIFORMS, patchesKey, placement, type LoadedPatch } from './retouch';
 import { BANDS, DEFAULT_BASIC, MAX_MASKS, type MaskLayer, DEFAULT_COLOR_GRADING, DEFAULT_COLOR_MIXER, orientedSize, type EditSettings, type GradeWheel } from './settings';
 
 export interface Histogram { red: Uint32Array; green: Uint32Array; blue: Uint32Array; luma: Uint32Array; clippedHighlights: number; clippedShadows: number }
@@ -46,6 +47,8 @@ export class DevelopRenderer {
   private loaded: DevelopSource | null = null;
   private maskTexture: WebGLTexture | null = null;
   private maskShape = '';
+  private patches: LoadedPatch[] = [];
+  private uploadedPatches = '';
   private maskSlots: string[] = [];
   private maskCache = new Map<string, Uint8Array>();
   private maskLayers: MaskLayer[] = [];
@@ -85,9 +88,19 @@ export class DevelopRenderer {
 
   get maxTextureSize(): number { return this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) as number; }
 
+  /** AI removals to composite into the source (applied before every adjustment). */
+  setRetouch(patches: LoadedPatch[]): void {
+    this.patches = patches.slice(0, MAX_PATCH_UNIFORMS);
+    if (this.loaded && patchesKey(this.patches) !== this.uploadedPatches) this.upload(this.loaded);
+  }
+
   setSource(source: DevelopSource): void {
+    if (source === this.loaded && patchesKey(this.patches) === this.uploadedPatches) return; // already on the GPU
+    this.upload(source);
+  }
+
+  private upload(source: DevelopSource): void {
     const { gl } = this;
-    if (source === this.loaded) return; // already on the GPU
     if (source.width > this.maxTextureSize || source.height > this.maxTextureSize) {
       throw new Error(`This photo (${source.width} × ${source.height}) is larger than the GPU can edit (${this.maxTextureSize} px).`);
     }
@@ -122,8 +135,10 @@ export class DevelopRenderer {
       gl.activeTexture(gl.TEXTURE4);
       gl.bindTexture(gl.TEXTURE_2D, upload);
       gl.uniform1i(gl.getUniformLocation(copy, 'uRgb'), 4);
+      const patchTexture = this.bindPatches(copy, source.width, source.height);
       gl.viewport(0, 0, source.width, source.height);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (patchTexture) gl.deleteTexture(patchTexture);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.deleteFramebuffer(framebuffer);
       gl.deleteTexture(upload);
@@ -136,7 +151,8 @@ export class DevelopRenderer {
       this.texture = gl.createTexture();
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.texture);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB16F, source.width, source.height, 0, gl.RGB, gl.HALF_FLOAT, source.halfs);
+      const patched = applyPatches(source, this.patches); // no float targets: composite on the CPU
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB16F, source.width, source.height, 0, gl.RGB, gl.HALF_FLOAT, patched.halfs);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     }
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -144,6 +160,7 @@ export class DevelopRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     this.source = { width: source.width, height: source.height };
     this.loaded = source;
+    this.uploadedPatches = patchesKey(this.patches);
     // Eyedropper grid: at most 1024 px on the long edge, each cell a 2×2 average.
     const step = Math.max(1, Math.ceil(Math.max(source.width, source.height) / 1024));
     const gw = Math.ceil(source.width / step), gh = Math.ceil(source.height / step);
@@ -173,6 +190,33 @@ export class DevelopRenderer {
       sum[0] += rgb[i]; sum[1] += rgb[i + 1]; sum[2] += rgb[i + 2]; n++;
     }
     return n ? [sum[0] / n, sum[1] / n, sum[2] / n] : null;
+  }
+
+  /** Upload the active patches as one RGBA8 texture array (unit 6) and set the copy pass's
+   * uniforms. Returns the texture so the caller can free it after the pass. */
+  private bindPatches(program: WebGLProgram, width: number, height: number): WebGLTexture | null {
+    const { gl } = this;
+    const patches = this.patches;
+    gl.uniform1i(gl.getUniformLocation(program, 'uPatchCount'), patches.length);
+    if (!patches.length) return null;
+    const layerWidth = Math.max(...patches.map(p => p.width)), layerHeight = Math.max(...patches.map(p => p.height));
+    const texture = gl.createTexture()!;
+    gl.activeTexture(gl.TEXTURE6);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, layerWidth, layerHeight, patches.length);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    const boxes: number[] = [], info: number[] = [];
+    patches.forEach((patch, index) => {
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, index, patch.width, patch.height, 1, gl.RGBA, gl.UNSIGNED_BYTE, patch.rgba);
+      const { box, exact } = placement(patch.variant, patch.width, patch.height, width, height);
+      boxes.push(...box); info.push(patch.width, patch.height, patch.variant.scale, exact ? 1 : 0);
+    });
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D_ARRAY, k, v);
+    gl.uniform1i(gl.getUniformLocation(program, 'uPatches'), 6);
+    gl.uniform4fv(gl.getUniformLocation(program, 'uPatchBox'), boxes);
+    gl.uniform4fv(gl.getUniformLocation(program, 'uPatchInfo'), info);
+    gl.uniform2f(gl.getUniformLocation(program, 'uLayerSize'), layerWidth, layerHeight);
+    return texture;
   }
 
   /** Compose enabled mask layers (source space) and upload them. Each layer is composed only

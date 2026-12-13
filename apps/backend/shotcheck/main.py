@@ -21,12 +21,14 @@ from shotcheck.api.masks import router as masks_router
 from shotcheck.api.photos import router as photos_router
 from shotcheck.api.preferences import router as preferences_router
 from shotcheck.api.presets import router as presets_router
+from shotcheck.api.retouch import router as retouch_router
 from shotcheck.api.search import router as search_router
 from shotcheck.core.config import Settings
 from shotcheck.core.errors import AppError
 from shotcheck.core.security import local_access_guard
 from shotcheck.db.database import Database
 from shotcheck.ml.grounding_model import GroundingDinoDetector
+from shotcheck.ml.lama_model import LamaInpainter
 from shotcheck.ml.openclip_model import OpenClipEmbeddingService
 from shotcheck.ml.sam2_model import Sam2Segmenter
 from shotcheck.services.detection import DetectionService
@@ -36,6 +38,8 @@ from shotcheck.services.export_sessions import ExportSessions
 from shotcheck.services.indexing_service import IndexingService
 from shotcheck.services.masking_service import MaskAssets, MaskingService
 from shotcheck.services.preference_service import PreferenceService, apply_preferences
+from shotcheck.services.retouch import InpaintingService
+from shotcheck.services.retouch_service import RetouchService
 from shotcheck.services.segmentation import SegmentationService
 from shotcheck.services.thumbnail_service import ThumbnailService
 from shotcheck.services.vector_cache import VectorCache
@@ -49,11 +53,20 @@ def editing_model(config: Settings, folder: str, adapter: Any) -> Any:
     return adapter(directory / folder, config.device)
 
 
+def removal_model(config: Settings) -> InpaintingService | None:
+    """LaMa, if its weights are installed (loaded lazily on first removal)."""
+    directory = config.editing_models_dir
+    if directory is None or not (directory / "big-lama.pt").is_file():
+        return None
+    return LamaInpainter(directory / "big-lama.pt", config.device)
+
+
 def create_app(
     settings: Settings | None = None,
     embeddings: EmbeddingService | None = None,
     segmenter: SegmentationService | None = None,
     detector: DetectionService | None = None,
+    inpainter: InpaintingService | None = None,
 ) -> FastAPI:
     config = settings or Settings()
 
@@ -74,21 +87,27 @@ def create_app(
         app.state.renditions.mkdir(parents=True, exist_ok=True)
         app.state.exports = ExportSessions(config.data_dir)
         app.state.masking = MaskingService(
-            app.state.develop, MaskAssets(config.data_dir / "masks"),
+            app.state.develop,
+            MaskAssets(config.data_dir / "masks"),
             segmenter or editing_model(config, "sam2.1-hiera-small", Sam2Segmenter),
             detector or editing_model(config, "grounding-dino-tiny", GroundingDinoDetector),
         )
+        app.state.retouch = RetouchService(
+            app.state.develop,
+            app.state.masking.assets,
+            inpainter or removal_model(config),
+            app.state.masking,
+        )
         app.state.embeddings = embeddings or OpenClipEmbeddingService(config)
         app.state.indexing = IndexingService(
-            database, app.state.thumbnails, app.state.embeddings, config.batch_size,
+            database,
+            app.state.thumbnails,
+            app.state.embeddings,
+            config.batch_size,
             app.state.develop,
         )
-        app.state.preferences = PreferenceService(
-            config, app.state.indexing, app.state.embeddings
-        )
-        apply_preferences(
-            app.state.preferences.current, app.state.indexing, app.state.embeddings
-        )
+        app.state.preferences = PreferenceService(config, app.state.indexing, app.state.embeddings)
+        apply_preferences(app.state.preferences.current, app.state.indexing, app.state.embeddings)
         logging.getLogger(__name__).info("ShotCheck backend started on loopback")
         try:
             yield
@@ -120,6 +139,7 @@ def create_app(
     app.include_router(catalog_router)
     app.include_router(export_router)
     app.include_router(masks_router)
+    app.include_router(retouch_router)
 
     @app.exception_handler(AppError)
     async def app_error(_request: Request, exc: AppError) -> JSONResponse:

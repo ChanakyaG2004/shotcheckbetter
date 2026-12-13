@@ -311,8 +311,33 @@ void main() {
 
 // Copies an RGB16F upload into the RGBA16F working texture, texel for texel (no JS-side
 // RGBA expansion: that would double the CPU memory of a 45-megapixel photo).
+/** Upload pass: RGB16F source → RGBA16F working texture, with AI removals composited in
+ * (PLAN.md Phase 3). A pixel is written only where a patch's weight is non-zero, so every
+ * other pixel is the source value exactly (I1). At full resolution patch pixels are read
+ * exactly (texelFetch); on the smaller proxy they are filtered. Mirrors applyPatches(). */
 export const COPY_FRAGMENT = `#version 300 es
 precision highp float;
+precision highp sampler2DArray;
 uniform highp sampler2D uRgb;
+uniform sampler2DArray uPatches;
+uniform int uPatchCount;
+uniform vec4 uPatchBox[16];  // x0, y0, x1, y1 in this source's pixels
+uniform vec4 uPatchInfo[16]; // patch width, height, scale, exact (1) or filtered (0)
+uniform vec2 uLayerSize;
 out vec4 outColor;
-void main() { outColor = vec4(texelFetch(uRgb, ivec2(gl_FragCoord.xy), 0).rgb, 1.0); }`;
+vec3 toLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
+void main() {
+  vec3 color = texelFetch(uRgb, ivec2(gl_FragCoord.xy), 0).rgb;
+  vec2 q = gl_FragCoord.xy; // pixel centre
+  for (int i = 0; i < 16; i++) {
+    if (i >= uPatchCount) break;
+    vec4 box = uPatchBox[i], info = uPatchInfo[i];
+    if (q.x < box.x || q.y < box.y || q.x >= box.z || q.y >= box.w) continue;
+    vec2 t = (q - box.xy) / (box.zw - box.xy);
+    vec4 fill = info.w > 0.5
+      ? texelFetch(uPatches, ivec3(min(ivec2(floor(t * info.xy)), ivec2(info.xy) - 1), i), 0)
+      : texture(uPatches, vec3(t * info.xy / uLayerSize, float(i)));
+    if (fill.a > 0.0) color = mix(color, toLinear(fill.rgb) * info.z, fill.a);
+  }
+  outColor = vec4(color, 1.0);
+}`;

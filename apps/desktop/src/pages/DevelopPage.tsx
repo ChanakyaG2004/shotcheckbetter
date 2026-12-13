@@ -9,6 +9,8 @@ import { HistogramView } from '../components/develop/HistogramView';
 import { HistoryPanel } from '../components/develop/HistoryPanel';
 import { MaskOverlay, type BrushOptions, type Creation, type ObjectPrompt } from '../components/develop/MaskOverlay';
 import { MasksPanel, type AiSelection } from '../components/develop/MasksPanel';
+import { RemovePanel, type RemovalSession } from '../components/develop/RemovePanel';
+import { addRetouch, emptySelection, generateRemoval, newRetouchId, REMOVAL_ID, removalName, updateRetouch } from '../develop/removal';
 import { Panel } from '../components/develop/Panel';
 import { PresetsPanel } from '../components/develop/PresetsPanel';
 import { Slider } from '../components/develop/Slider';
@@ -22,7 +24,7 @@ import { renderRendition, uploadRendition } from '../develop/rendition';
 import { catalogEvents, setCulling, type CullingPatch } from '../services/catalog';
 import { CullingControls } from '../components/Culling';
 import { sourceCoordinate } from '../develop/geometry';
-import { addComponent, addLayer, duplicateLayer, newLayerId, removeComponent, removeLayer, type ComponentMode } from '../develop/maskEdit';
+import { addComponent, addLayer, duplicateLayer, newLayerId, removeComponent, removeLayer, type ComponentMode, type MaskTool } from '../develop/maskEdit';
 import { applyPreset, BUILT_IN_PRESETS, pickGroups, type Preset, type SettingsGroup } from '../develop/presets';
 import type { DevelopRenderer, Histogram } from '../develop/renderer';
 import {
@@ -73,8 +75,14 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
   const [maskOverlay, setMaskOverlay] = useState(false);
   const [maskInteracting, setMaskInteracting] = useState(false);
   const [maskWorking, setMaskWorking] = useState('');
-  const [aiStatus, setAiStatus] = useState<{ segment: boolean; describe: boolean } | null>(null);
-  useEffect(() => { request<{ segment: boolean; describe: boolean }>('/api/masks/status').then(setAiStatus).catch(() => {}); }, []);
+  const [aiStatus, setAiStatus] = useState<{ segment: boolean; describe: boolean; remove: boolean } | null>(null);
+  useEffect(() => { request<{ segment: boolean; describe: boolean; remove: boolean }>('/api/masks/status').then(setAiStatus).catch(() => {}); }, []);
+  // AI removal: the selection being prepared (shown in red), its canvas tool, and progress.
+  const [removal, setRemoval] = useState<RemovalSession | null>(null);
+  const removalRef = useRef(removal);
+  removalRef.current = removal;
+  const [removalTool, setRemovalTool] = useState<MaskTool | null>(null);
+  const [removeWorking, setRemoveWorking] = useState('');
   const onError = useCallback((message: string) => setProblem(message), []);
   const onRenderer = useCallback((r: DevelopRenderer | null) => { renderer.current = r; }, []);
   useEffect(() => settingsClipboard.subscribe(() => setClipboard(settingsClipboard.get())), []);
@@ -164,7 +172,54 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
     const target = creation?.mode ?? 'new';
     void aiSelect('segment', target, prompt, 'Object');
   }
+  // ---- AI removal (retouch layers) ----
+  const withSelection = (settings: EditSettings): EditSettings => removalRef.current
+    ? { ...settings, masks: [{ ...emptySelection(), components: removalRef.current.components }, ...settings.masks] } : settings;
+  function startRemoval() {
+    setCreation(null); selectMask(null, null); setCropMode(false); setTool('hand');
+    setRemoval({ components: [], mode: 'add', protect: true });
+    setRemovalTool(aiStatus?.segment === false ? 'brush' : 'object');
+  }
+  function endRemoval() { setRemoval(null); setRemovalTool(null); }
+  async function removalSelect(kind: 'segment' | 'describe', body: object, label: string) {
+    setRemoveWorking(kind === 'describe' ? `Finding “${label}”…` : 'Selecting…');
+    setProblem('');
+    try {
+      const result = await request<Selection>(`/api/photos/${photo.id}/masks/${kind}`, { method: 'POST', body: JSON.stringify(body), signal: AbortSignal.timeout(180000) });
+      const c = component('bitmap', { asset: result.asset, label: kind === 'describe' ? `“${label}”` : 'Object', mode: removalRef.current?.mode ?? 'add' });
+      setRemoval(r => r && { ...r, components: [...r.components, c].slice(-50) });
+    } catch (e) { setProblem(e instanceof Error ? e.message : 'Selection failed.'); }
+    finally { setRemoveWorking(''); }
+  }
+  async function runRemoval() {
+    const session = removalRef.current;
+    if (!session) return;
+    setRemovalTool(null); setProblem('');
+    setRemoveWorking('Removing… the first removal loads the model.');
+    try {
+      const result = await generateRemoval(photo.id, session.components, { width: photo.width, height: photo.height }, session.protect, draftRef.current.retouch);
+      const name = removalName(session.components);
+      const id = newRetouchId(draftRef.current.retouch);
+      save(d => addRetouch(d, { id, name, enabled: true, components: session.components, protect_subjects: session.protect, variants: result.variants, selected: 0, model: result.model }), name);
+      endRemoval();
+      setStatus(result.protected > 0 ? `Removed. People & animals next to it were protected (${(result.protected * 100).toFixed(1)}% of the photo).` : 'Removed. Try fills 2 and 3 in the Remove panel.');
+    } catch (e) { setProblem(e instanceof Error ? e.message : 'Removal failed.'); }
+    finally { setRemoveWorking(''); }
+  }
+  async function rerunRemoval(id: string) {
+    const layers = draftRef.current.retouch, index = layers.findIndex(l => l.id === id);
+    if (index < 0) return;
+    const layer = layers[index];
+    setRemoveWorking(`Re-running ${layer.name}…`); setProblem('');
+    try {
+      const result = await generateRemoval(photo.id, layer.components, { width: photo.width, height: photo.height }, layer.protect_subjects, layers.slice(0, index));
+      save(d => updateRetouch(d, id, l => ({ ...l, variants: result.variants, selected: 0, model: result.model })), `Re-run ${layer.name}`);
+    } catch (e) { setProblem(e instanceof Error ? e.message : 'Removal failed.'); }
+    finally { setRemoveWorking(''); }
+  }
+
   function startTool(tool: Creation['tool']) {
+    if (removalRef.current) return;
     setTool('hand'); setCropMode(false);
     if (maskLayer) setCreation({ tool, mode: 'add' }); else setCreation({ tool, mode: 'new' });
   }
@@ -221,6 +276,11 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
       if (command && event.shiftKey && key === 'c') { event.preventDefault(); setDialog('copy'); return; }
       if (command && event.shiftKey && key === 'v') { event.preventDefault(); paste(); return; }
       if (command) return;
+      if (event.key === 'Escape' && removal) { if (removalTool) setRemovalTool(null); else endRemoval(); return; }
+      if (key === 'q' && !removal && aiStatus?.remove) { startRemoval(); return; }
+      if (removal && removalTool === 'brush' && (event.key === '[' || event.key === ']')) {
+        setBrush(b => ({ ...b, size: Math.min(0.5, Math.max(0.001, b.size * (event.key === ']' ? 1.15 : 1 / 1.15))) })); return;
+      }
       if (event.key === 'Escape' && (creation || maskLayer)) { if (creation) setCreation(null); else selectMask(null, null); return; }
       if (key === 'o' && maskLayer) { setMaskOverlay(v => !v); return; }
       if (key === 'k') { startTool('brush'); return; }
@@ -312,13 +372,20 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
         </Panel>
       </aside>
       <div className="develop-centre">
-        <DevelopCanvas source={source} fullSize={{ width: photo.width, height: photo.height }} settings={shown} before={before} split={compare === 'split'}
+        <DevelopCanvas source={source} fullSize={{ width: photo.width, height: photo.height }} settings={withSelection(shown)} before={before} split={compare === 'split'}
           cropMode={cropMode} clipWarning={clipWarning} zoom={zoom} tool={tool} onZoom={setZoom} onNeedFullResolution={needFull} busy={exporting}
           onPick={pick} onRenderer={onRenderer} onHistogram={setHistogram} onError={onError}
-          showMask={maskLayer && (maskOverlay || maskInteracting) ? maskLayer : null} maskInteractive={maskInteracting}>
+          showMask={removal ? REMOVAL_ID : maskLayer && (maskOverlay || maskInteracting) ? maskLayer : null} maskInteractive={maskInteracting}>
           {view => cropMode
             ? <CropOverlay crop={draft.crop} aspect={aspectValue} source={{ width: photo.width, height: photo.height }}
                 onChange={crop => setDraft(d => ({ ...d, crop }))} onCommit={crop => save(d => ({ ...d, crop }), 'Crop')} />
+            : removal && compare === 'off' ? <MaskOverlay view={view} fullSize={{ width: photo.width, height: photo.height }}
+                settings={withSelection(draft)} latest={() => withSelection(draftRef.current)} layerId={REMOVAL_ID}
+                componentIndex={removal.components.length && removal.components[removal.components.length - 1].kind === 'brush' ? removal.components.length - 1 : null}
+                creation={removalTool ? { tool: removalTool, mode: removal.mode } : null} brush={brush}
+                onLive={next => { const selection = next.masks.find(m => m.id === REMOVAL_ID); if (selection) setRemoval(r => r && { ...r, components: selection.components }); }}
+                onCommit={() => {}} onPlaced={() => {}}
+                onObject={prompt => void removalSelect('segment', prompt, 'Object')} onInteracting={setMaskInteracting} onBrushSize={size => setBrush(b => ({ ...b, size }))} />
             : compare === 'off' && !hoverPreset && (creation || maskLayer) ? <MaskOverlay view={view} fullSize={{ width: photo.width, height: photo.height }}
                 settings={draft} latest={() => draftRef.current} layerId={maskLayer} componentIndex={maskComponent} creation={creation} brush={brush}
                 onLive={next => setDraft(() => next)} onCommit={label => save(d => d, label)}
@@ -333,6 +400,15 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
       </div>
       <aside className="develop-panel" aria-label="Adjustments">
         <HistogramView histogram={histogram} />
+        <Panel title={`Remove${draft.retouch.length ? ` (${draft.retouch.length})` : ''}`} onReset={() => { endRemoval(); resetGroup('retouch', [], 'Delete all removals'); }} canReset={draft.retouch.length > 0}>
+          <RemovePanel layers={draft.retouch} session={removal} tool={removalTool} working={removeWorking} available={aiStatus}
+            onStart={startRemoval} onCancel={endRemoval} onRemove={() => void runRemoval()} onTool={setRemovalTool}
+            onSession={setRemoval} onDescribe={text => void removalSelect('describe', { text }, text)}
+            onToggle={(id, enabled) => save(d => updateRetouch(d, id, l => ({ ...l, enabled })), `${enabled ? 'Show' : 'Hide'} removal`)}
+            onVariant={(id, index) => save(d => updateRetouch(d, id, l => ({ ...l, selected: index })), `Removal fill ${index + 1}`)}
+            onRerun={id => void rerunRemoval(id)}
+            onDelete={id => save(d => ({ ...d, retouch: d.retouch.filter(l => l.id !== id) }), 'Delete removal')} />
+        </Panel>
         <Panel title={`Masks${draft.masks.length ? ` (${draft.masks.length})` : ''}`} onReset={() => { setCreation(null); selectMask(null, null); resetGroup('masks', [], 'Delete all masks'); }} canReset={draft.masks.length > 0}>
           <MasksPanel settings={draft} layerId={maskLayer} componentIndex={maskComponent} creation={creation} brush={brush} overlay={maskOverlay}
             working={maskWorking} aiAvailable={aiStatus ? aiStatus.describe : null}
