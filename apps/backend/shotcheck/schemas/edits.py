@@ -125,6 +125,28 @@ class EffectsSettings(Strict):
     grain_roughness: float = Field(default=50, ge=0, le=100)
 
 
+class LensSettings(Strict):
+    """Manual lens corrections, in the photo's own (source) geometry."""
+
+    distortion: float = slider()  # positive corrects barrel, negative pincushion
+    vignetting: float = slider()  # positive brightens dark corners
+    vignette_midpoint: float = Field(default=50, ge=0, le=100)
+    ca_red: float = slider()  # lateral chromatic aberration: red/cyan fringe
+    ca_blue: float = slider()  # blue/yellow fringe
+
+
+class TransformSettings(Strict):
+    """Perspective correction and transform, applied to the oriented photo before the crop."""
+
+    vertical: float = slider()  # keystone: positive fixes lines converging upwards
+    horizontal: float = slider()
+    rotate: float = Field(default=0, ge=-10, le=10)  # degrees
+    aspect: float = slider()  # positive stretches vertically
+    scale: float = Field(default=100, ge=50, le=150)  # percent
+    offset_x: float = slider()
+    offset_y: float = slider()
+
+
 class CropSettings(Strict):
     """Normalised crop rectangle (0..1 of the oriented, straightened frame)."""
 
@@ -256,6 +278,9 @@ class RetouchLayer(Strict):
 
 class EditSettings(Strict):
     version: Literal[2] = 2
+    # Base look applied before the sliders (sliders stay at 0): RAW files start on "standard",
+    # display-referred files (and edits made before profiles existed) on "neutral".
+    profile: Literal["neutral", "standard", "vivid"] = "neutral"
     basic: BasicSettings = BasicSettings()
     tone_curve: ToneCurve = ToneCurve()
     color_mixer: ColorMixer = ColorMixer()
@@ -263,6 +288,8 @@ class EditSettings(Strict):
     detail: DetailSettings = DetailSettings()
     effects: EffectsSettings = EffectsSettings()
     crop: CropSettings = CropSettings()
+    lens: LensSettings = LensSettings()
+    transform: TransformSettings = TransformSettings()
     masks: list[MaskLayer] = Field(default_factory=list, max_length=8)
     retouch: list[RetouchLayer] = Field(default_factory=list, max_length=16)
 
@@ -289,7 +316,9 @@ class EditSettings(Strict):
 def raw_defaults() -> EditSettings:
     """Starting point for camera RAW files: capture sharpening and colour noise reduction,
     as raw developers apply by default. Display-referred files start at identity."""
-    return EditSettings(detail=DetailSettings(sharpen_amount=40, color_noise=25))
+    return EditSettings(
+        profile="standard", detail=DetailSettings(sharpen_amount=40, color_noise=25)
+    )
 
 
 class EditCreate(Strict):

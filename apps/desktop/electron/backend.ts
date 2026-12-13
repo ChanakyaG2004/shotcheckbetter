@@ -23,8 +23,9 @@ export class BackendProcess {
     const bundled = path.join(process.resourcesPath, 'backend', 'shotcheck-backend');
     const executable = app.isPackaged ? bundled : path.join(root, '.venv', 'bin', 'python');
     const weights = path.join(process.resourcesPath, 'models', 'open_clip_model.safetensors');
-    // AI editing models (SAM 2, Grounding DINO, LaMa): bundled in resources, or fetched into build/models in development.
-    const editingModels = app.isPackaged ? path.join(process.resourcesPath, 'models') : path.join(root, 'build', 'models');
+    // AI editing models (SAM 2, Grounding DINO, LaMa): in development, build/models (npm run
+    // fetch:editing-models); in the app, downloaded on demand into the data folder (backend default).
+    const editingModels = app.isPackaged ? '' : path.join(root, 'build', 'models');
     this.child = spawn(executable, app.isPackaged ? [] : ['-m', 'shotcheck'], {
       cwd: app.isPackaged ? app.getPath('userData') : root,
       env: {
@@ -33,7 +34,7 @@ export class BackendProcess {
         SHOTCHECK_READY_FILE: readyFile, SHOTCHECK_PARENT_WATCH: 'true',
         SHOTCHECK_ALLOWED_ORIGINS: JSON.stringify(['null', 'http://127.0.0.1:5173']),
         ...(app.isPackaged && existsSync(weights) ? { SHOTCHECK_MODEL_PATH: weights } : {}),
-        ...(existsSync(editingModels) && !process.env.SHOTCHECK_EDITING_MODELS_DIR ? { SHOTCHECK_EDITING_MODELS_DIR: editingModels } : {}),
+        ...(editingModels && existsSync(editingModels) && !process.env.SHOTCHECK_EDITING_MODELS_DIR ? { SHOTCHECK_EDITING_MODELS_DIR: editingModels } : {}),
       },
       stdio: ['pipe', 'pipe', 'pipe'],
     });

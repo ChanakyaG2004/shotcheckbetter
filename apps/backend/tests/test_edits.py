@@ -162,7 +162,7 @@ def test_presets_save_list_and_delete(tmp_path: Path) -> None:
         assert preset["settings"]["basic"]["temperature"] == 20
         assert client.post("/api/presets", json={**body, "name": "Warm film"}).status_code == 409
         assert client.post("/api/presets", json={**body, "groups": []}).status_code == 422
-        assert client.post("/api/presets", json={**body, "groups": ["lens"]}).status_code == 422
+        assert client.post("/api/presets", json={**body, "groups": ["masks"]}).status_code == 422
         assert [p["name"] for p in client.get("/api/presets").json()] == ["Warm film"]
         assert client.delete(f"/api/presets/{preset['id']}").status_code == 204
         assert client.get("/api/presets").json() == []

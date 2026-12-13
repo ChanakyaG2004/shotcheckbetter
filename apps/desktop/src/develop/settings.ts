@@ -21,6 +21,8 @@ export interface EffectsSettings {
   vignette_amount: number; vignette_midpoint: number; vignette_roundness: number; vignette_feather: number; vignette_highlights: number;
   grain_amount: number; grain_size: number; grain_roughness: number;
 }
+export interface LensSettings { distortion: number; vignetting: number; vignette_midpoint: number; ca_red: number; ca_blue: number }
+export interface TransformSettings { vertical: number; horizontal: number; rotate: number; aspect: number; scale: number; offset_x: number; offset_y: number }
 export interface CropSettings { left: number; top: number; right: number; bottom: number; angle: number; rotation: 0 | 90 | 180 | 270; flip_horizontal: boolean }
 // Masks: geometry in source space (u, v in 0..1 of the unrotated, uncropped photo);
 // sizes are fractions of the photo's long edge.
@@ -45,9 +47,19 @@ export interface RetouchLayer {
   variants: RetouchVariant[]; selected: number; model: string;
 }
 export const MAX_RETOUCH = 16;
+export type Profile = 'neutral' | 'standard' | 'vivid';
+export const PROFILES: { value: Profile; label: string; hint: string }[] = [
+  { value: 'neutral', label: 'Neutral', hint: 'Flat, faithful starting point (default for JPEG, PNG, HEIC)' },
+  { value: 'standard', label: 'Standard', hint: 'Gentle contrast and colour (default for RAW)' },
+  { value: 'vivid', label: 'Vivid', hint: 'Punchy contrast and colour' },
+];
+/** What each profile adds to the basic sliders (in slider units), before the user's values. */
+export const PROFILE_OFFSETS: Record<Profile, Partial<Record<'contrast' | 'blacks' | 'vibrance' | 'saturation', number>>> = {
+  neutral: {}, standard: { contrast: 18, blacks: -4, vibrance: 10 }, vivid: { contrast: 30, blacks: -6, vibrance: 22, saturation: 8 },
+};
 export interface EditSettings {
-  version: 2; basic: BasicSettings; tone_curve: ToneCurve; color_mixer: ColorMixer; color_grading: ColorGrading;
-  detail: DetailSettings; effects: EffectsSettings; crop: CropSettings; masks: MaskLayer[]; retouch: RetouchLayer[];
+  version: 2; profile: Profile; basic: BasicSettings; tone_curve: ToneCurve; color_mixer: ColorMixer; color_grading: ColorGrading;
+  detail: DetailSettings; effects: EffectsSettings; crop: CropSettings; lens: LensSettings; transform: TransformSettings; masks: MaskLayer[]; retouch: RetouchLayer[];
 }
 export const MAX_MASKS = 8;
 export const DEFAULT_LOCAL: LocalAdjustments = {
@@ -72,6 +84,8 @@ export const DEFAULT_TONE_CURVE: ToneCurve = {
 };
 export const DEFAULT_COLOR_MIXER = Object.fromEntries(BANDS.map(name => [name, band()])) as ColorMixer;
 export const DEFAULT_COLOR_GRADING: ColorGrading = { shadows: wheel(), midtones: wheel(), highlights: wheel(), global: wheel(), blending: 50, balance: 0 };
+export const DEFAULT_LENS: LensSettings = { distortion: 0, vignetting: 0, vignette_midpoint: 50, ca_red: 0, ca_blue: 0 };
+export const DEFAULT_TRANSFORM: TransformSettings = { vertical: 0, horizontal: 0, rotate: 0, aspect: 0, scale: 100, offset_x: 0, offset_y: 0 };
 export const DEFAULT_DETAIL: DetailSettings = { sharpen_amount: 0, sharpen_radius: 1, sharpen_detail: 25, sharpen_masking: 0, luminance_noise: 0, color_noise: 0 };
 export const DEFAULT_EFFECTS: EffectsSettings = {
   vignette_amount: 0, vignette_midpoint: 50, vignette_roundness: 0, vignette_feather: 50, vignette_highlights: 0,
@@ -79,14 +93,15 @@ export const DEFAULT_EFFECTS: EffectsSettings = {
 };
 export const DEFAULT_CROP: CropSettings = { left: 0, top: 0, right: 1, bottom: 1, angle: 0, rotation: 0, flip_horizontal: false };
 export const DEFAULT_SETTINGS: EditSettings = {
-  version: 2, basic: DEFAULT_BASIC, tone_curve: DEFAULT_TONE_CURVE, color_mixer: DEFAULT_COLOR_MIXER,
-  color_grading: DEFAULT_COLOR_GRADING, detail: DEFAULT_DETAIL, effects: DEFAULT_EFFECTS, crop: DEFAULT_CROP, masks: [], retouch: [],
+  version: 2, profile: 'neutral', basic: DEFAULT_BASIC, tone_curve: DEFAULT_TONE_CURVE, color_mixer: DEFAULT_COLOR_MIXER,
+  color_grading: DEFAULT_COLOR_GRADING, detail: DEFAULT_DETAIL, effects: DEFAULT_EFFECTS, crop: DEFAULT_CROP, lens: DEFAULT_LENS, transform: DEFAULT_TRANSFORM, masks: [], retouch: [],
 };
 
 /** Upgrade older stored settings (v1: basic + crop) and fill any missing groups. */
 export function normalise(settings: Partial<EditSettings> & { version?: number }): EditSettings {
   return {
     version: 2,
+    profile: settings.profile ?? 'neutral',
     basic: { ...DEFAULT_BASIC, ...settings.basic },
     tone_curve: { ...DEFAULT_TONE_CURVE, ...settings.tone_curve },
     color_mixer: { ...DEFAULT_COLOR_MIXER, ...settings.color_mixer },
@@ -94,13 +109,15 @@ export function normalise(settings: Partial<EditSettings> & { version?: number }
     detail: { ...DEFAULT_DETAIL, ...settings.detail },
     effects: { ...DEFAULT_EFFECTS, ...settings.effects },
     crop: { ...DEFAULT_CROP, ...settings.crop },
+    lens: { ...DEFAULT_LENS, ...settings.lens },
+    transform: { ...DEFAULT_TRANSFORM, ...settings.transform },
     masks: (settings.masks ?? []).map(m => ({ ...m, adjustments: { ...DEFAULT_LOCAL, ...m.adjustments } })),
     retouch: settings.retouch ?? [],
   };
 }
 
 // ---- Control registry: one source of truth for labels, ranges, defaults, and history text.
-type Group = 'basic' | 'detail' | 'effects' | 'color_grading';
+type Group = 'basic' | 'detail' | 'effects' | 'color_grading' | 'lens' | 'transform';
 export interface SliderSpec {
   group: Group; key: string; label: string; min: number; max: number; step: number; unit?: string;
   defaultValue: number; precision?: number; gradient?: string;
@@ -153,7 +170,25 @@ export const GRADING = [
   s('color_grading', 'blending', 'Blending', 0, 100, 1, { defaultValue: 50 }),
   s('color_grading', 'balance', 'Balance', -100, 100),
 ];
-export const ALL_SLIDERS = [...WHITE_BALANCE, ...TONE, ...PRESENCE, ...SHARPENING, ...NOISE, ...VIGNETTE, ...GRAIN, ...GRADING];
+export const LENS = [
+  s('lens', 'distortion', 'Distortion', -100, 100),
+  s('lens', 'vignetting', 'Vignetting', -100, 100),
+  s('lens', 'vignette_midpoint', 'Midpoint', 0, 100, 1, { defaultValue: 50 }),
+];
+export const CHROMATIC = [
+  s('lens', 'ca_red', 'Red / cyan', -100, 100, 1, { gradient: 'linear-gradient(90deg,#3cc6c6,#e7e3d6,#d44)' }),
+  s('lens', 'ca_blue', 'Blue / yellow', -100, 100, 1, { gradient: 'linear-gradient(90deg,#d8c43c,#e7e3d6,#3c62d8)' }),
+];
+export const TRANSFORM = [
+  s('transform', 'vertical', 'Vertical', -100, 100),
+  s('transform', 'horizontal', 'Horizontal', -100, 100),
+  s('transform', 'rotate', 'Rotate', -10, 10, 0.1, { precision: 1, unit: '°' }),
+  s('transform', 'aspect', 'Aspect', -100, 100),
+  s('transform', 'scale', 'Scale', 50, 150, 1, { defaultValue: 100, unit: '%' }),
+  s('transform', 'offset_x', 'Offset X', -100, 100),
+  s('transform', 'offset_y', 'Offset Y', -100, 100),
+];
+export const ALL_SLIDERS = [...LENS, ...CHROMATIC, ...TRANSFORM, ...WHITE_BALANCE, ...TONE, ...PRESENCE, ...SHARPENING, ...NOISE, ...VIGNETTE, ...GRAIN, ...GRADING];
 
 export function readSlider(settings: EditSettings, spec: SliderSpec): number {
   return (settings[spec.group] as unknown as Record<string, number>)[spec.key];
@@ -169,7 +204,7 @@ export function formatValue(spec: Pick<SliderSpec, 'step' | 'precision' | 'min'>
 
 const GROUP_TITLES: Record<string, string> = {
   basic: 'Basic', tone_curve: 'Tone curve', color_mixer: 'Colour mixer', color_grading: 'Colour grading',
-  detail: 'Detail', effects: 'Effects', crop: 'Crop', masks: 'Masks', retouch: 'Remove',
+  detail: 'Detail', effects: 'Effects', crop: 'Crop', lens: 'Lens corrections', transform: 'Transform', masks: 'Masks', retouch: 'Remove',
 };
 
 /** History label for a change, e.g. "Exposure +0.50", "Tone curve", "Rotate 90°". */

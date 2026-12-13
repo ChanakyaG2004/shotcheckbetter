@@ -3,8 +3,9 @@ import { buildCurveLut, curveIsIdentity, LUT_SIZE } from './curve';
 import { COPY_FRAGMENT, FRAGMENT, VERTEX } from './shaders';
 import type { DevelopSource } from './source';
 import { composeLayer, gridSize, type Bitmap } from './masks';
+import { lensK, transformParams } from './geometry';
 import { applyPatches, MAX_PATCH_UNIFORMS, patchesKey, placement, type LoadedPatch } from './retouch';
-import { BANDS, DEFAULT_BASIC, MAX_MASKS, type MaskLayer, DEFAULT_COLOR_GRADING, DEFAULT_COLOR_MIXER, orientedSize, type EditSettings, type GradeWheel } from './settings';
+import { BANDS, PROFILE_OFFSETS, DEFAULT_BASIC, DEFAULT_LENS, DEFAULT_TRANSFORM, MAX_MASKS, type MaskLayer, DEFAULT_COLOR_GRADING, DEFAULT_COLOR_MIXER, orientedSize, type EditSettings, type GradeWheel } from './settings';
 
 export interface Histogram { red: Uint32Array; green: Uint32Array; blue: Uint32Array; luma: Uint32Array; clippedHighlights: number; clippedShadows: number }
 export interface RenderOptions { ignoreCrop?: boolean; clipWarning?: boolean; tile?: [number, number, number, number]; before?: EditSettings; showMask?: number }
@@ -30,7 +31,7 @@ const gradeTint = (w: GradeWheel) => {
   const r = w.saturation / 100 * 0.09, a = w.hue * Math.PI / 180;
   return [Math.cos(a) * r, Math.sin(a) * r, w.luminance / 100 * 0.6, 0];
 };
-const colorActive = (s: EditSettings) => s.basic.vibrance !== 0 || s.basic.saturation !== 0
+const colorActive = (s: EditSettings) => (s.profile ?? 'neutral') !== 'neutral' || s.basic.vibrance !== 0 || s.basic.saturation !== 0
   || JSON.stringify(s.color_mixer) !== JSON.stringify(DEFAULT_COLOR_MIXER)
   || ['shadows', 'midtones', 'highlights', 'global'].some(k => { const w = s.color_grading[k as 'global']; return w.saturation !== 0 || w.luminance !== 0; });
 
@@ -331,11 +332,18 @@ export class DevelopRenderer {
     gl.uniform1f(this.u('uAngle'), (crop.angle * Math.PI) / 180);
     gl.uniform1i(this.u('uRotation'), crop.rotation);
     gl.uniform1i(this.u('uFlip'), crop.flip_horizontal ? 1 : 0);
+    const transform = transformParams(settings.transform ?? DEFAULT_TRANSFORM), lens = settings.lens ?? DEFAULT_LENS;
+    gl.uniform1i(this.u('uTransformOn'), transform.active ? 1 : 0);
+    gl.uniform4f(this.u('uTransformA'), ...transform.a);
+    gl.uniform3f(this.u('uTransformB'), ...transform.b);
+    gl.uniform4f(this.u('uLens'), lensK(lens), lens.vignetting / 100, 1.5 + (lens.vignette_midpoint / 100) * 2.5, 0);
+    gl.uniform2f(this.u('uCA'), lens.ca_red / 100 * 0.003, lens.ca_blue / 100 * 0.003);
     gl.uniform4f(this.u('uTile'), ...tile);
     gl.uniformMatrix3fv(this.u('uWhiteBalance'), false, columnMajor(whiteBalanceMatrix(b.temperature, b.tint)));
     gl.uniform1f(this.u('uExposure'), b.exposure);
     for (const key of ['contrast', 'highlights', 'shadows', 'whites', 'blacks', 'texture', 'clarity', 'dehaze', 'vibrance', 'saturation'] as const) {
-      gl.uniform1f(this.u(`u${key[0].toUpperCase()}${key.slice(1)}`), b[key] / 100);
+      const offset = (PROFILE_OFFSETS[settings.profile ?? 'neutral'] as Record<string, number | undefined>)[key] ?? 0;
+      gl.uniform1f(this.u(`u${key[0].toUpperCase()}${key.slice(1)}`), (b[key] + offset) / 100);
     }
     gl.uniform1i(this.u('uColorOn'), colorActive(settings) ? 1 : 0);
     gl.uniform3fv(this.u('uHsl'), new Float32Array(BANDS.flatMap(band => {

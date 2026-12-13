@@ -32,7 +32,7 @@ import { applyPreset, BUILT_IN_PRESETS, pickGroups, type Preset, type SettingsGr
 import type { DevelopRenderer, Histogram } from '../develop/renderer';
 import {
   component, constrainCrop, DEFAULT_COLOR_GRADING, DEFAULT_COLOR_MIXER, DEFAULT_CROP, DEFAULT_DETAIL, DEFAULT_EFFECTS, DEFAULT_SETTINGS,
-  formatValue, GRAIN, NOISE, PRESENCE, readSlider, SHARPENING, TONE, VIGNETTE, WHITE_BALANCE, writeSlider,
+  CHROMATIC, DEFAULT_LENS, DEFAULT_TRANSFORM, formatValue, GRAIN, LENS, NOISE, PRESENCE, PROFILES, TRANSFORM, type Profile, readSlider, SHARPENING, TONE, VIGNETTE, WHITE_BALANCE, writeSlider,
   type EditSettings, type SliderSpec,
 } from '../develop/settings';
 import { loadSource, type DevelopSource } from '../develop/source';
@@ -49,7 +49,7 @@ interface Selection { asset: string; coverage: number; labels: string[] }
 interface UserPreset { id: string; name: string; groups: SettingsGroup[]; settings: EditSettings }
 
 export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Photo; photos: Photo[]; onNavigate: (photo: Photo) => void; onBack: () => void }) {
-  const { edits, edit, draft, draftRef, setDraft, history, error, commit, undo, redo, goTo, select, duplicate } = useEdit(photo.id);
+  const { edits, edit, draft, draftRef, setDraft, history, error, commit, undo, redo, goTo, select, duplicate, importXmp, flush } = useEdit(photo.id);
   const [proxy, setProxy] = useState<DevelopSource | null>(null);
   const [full, setFull] = useState<DevelopSource | null>(null);
   const loadingFull = useRef(false);
@@ -91,6 +91,18 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
   const [proposalWorking, setProposalWorking] = useState('');
   const [proposalMask, setProposalMask] = useState(true);
   const commandInput = useRef<HTMLInputElement>(null);
+  // XMP sidecar beside the original (for other raw editors).
+  const [sidecar, setSidecar] = useState<{ name: string; exists: boolean; ours: boolean } | null>(null);
+  const loadSidecar = useCallback(() => { request<{ name: string; exists: boolean; ours: boolean }>(`/api/photos/${photo.id}/xmp`).then(setSidecar).catch(() => setSidecar(null)); }, [photo.id]);
+  useEffect(loadSidecar, [loadSidecar]);
+  async function writeXmp() {
+    const saved = await flush(); // the sidecar is written from the saved edit
+    if (!saved) return;
+    try {
+      const result = await request<{ name: string }>(`/api/edits/${saved.id}/xmp`, { method: 'POST' });
+      setStatus(`Wrote ${result.name} beside the original.`); loadSidecar();
+    } catch (e) { setProblem(e instanceof Error ? e.message : 'Could not write the XMP sidecar.'); }
+  }
   const onError = useCallback((message: string) => setProblem(message), []);
   const onRenderer = useCallback((r: DevelopRenderer | null) => { renderer.current = r; }, []);
   useEffect(() => settingsClipboard.subscribe(() => setClipboard(settingsClipboard.get())), []);
@@ -392,6 +404,12 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
               {edits.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
             </select>}
             <button onClick={() => void duplicate()} disabled={!edit} title="Duplicate this edit to try a different look">+ Virtual copy</button>
+            <div className="xmp-buttons">
+              <button onClick={() => void writeXmp()} disabled={!edit || (sidecar?.exists && !sidecar.ours)}
+                title={sidecar?.exists && !sidecar.ours ? `${sidecar.name} was written by another app; ShotCheck will not overwrite it` : 'Save this edit as an XMP sidecar beside the original, for other raw editors'}>Write XMP</button>
+              <button onClick={() => void importXmp().then(() => setStatus(`Imported ${sidecar?.name} as a new version.`))} disabled={!sidecar?.exists}
+                title={sidecar?.exists ? `Read ${sidecar.name} into a new version` : 'No XMP sidecar beside this photo'}>Import XMP</button>
+            </div>
           </div>
         </section>
         <Panel title="Presets">
@@ -462,6 +480,12 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
         <Panel title="Basic" onReset={() => save(d => ({ ...d, basic: { ...DEFAULT_SETTINGS.basic } }), 'Reset basic')}
           canReset={JSON.stringify(draft.basic) !== JSON.stringify(DEFAULT_SETTINGS.basic)}
           actions={<button className="panel-action" onClick={auto} title="Set tone automatically">Auto</button>}>
+          <label className="field inline profile-field"><span>Profile</span>
+            <select value={draft.profile} onChange={e => { const profile = e.target.value as Profile; save(d => ({ ...d, profile }), `Profile: ${PROFILES.find(p => p.value === profile)!.label}`); }}
+              title={PROFILES.find(p => p.value === draft.profile)?.hint}>
+              {PROFILES.map(p => <option key={p.value} value={p.value} title={p.hint}>{p.label}</option>)}
+            </select>
+          </label>
           <div className="sub-head"><span>White balance</span>
             <button className={tool === 'eyedropper' ? 'tool active' : 'tool'} aria-pressed={tool === 'eyedropper'} onClick={() => setTool(t => t === 'eyedropper' ? 'hand' : 'eyedropper')}
               title="Click something that should be neutral grey (W)">Eyedropper</button></div>
@@ -512,6 +536,17 @@ export function DevelopPage({ photo, photos, onNavigate, onBack }: { photo: Phot
           </div>
           <Slider id="slider-angle" label="Straighten" value={draft.crop.angle} min={-45} max={45} step={0.1} precision={1} unit="°"
             onInput={v => setCrop({ ...draft.crop, angle: v }, '', false)} onCommit={v => setCrop({ ...draft.crop, angle: v }, `Straighten ${v.toFixed(1)}°`)} />
+        </Panel>
+        <Panel title="Lens & transform" defaultOpen={false}
+          onReset={() => save(d => ({ ...d, lens: { ...DEFAULT_LENS }, transform: { ...DEFAULT_TRANSFORM } }), 'Reset lens & transform')}
+          canReset={changed('lens', DEFAULT_LENS) || changed('transform', DEFAULT_TRANSFORM)}>
+          <div className="sub-head"><span>Lens corrections</span></div>
+          {LENS.map(slider)}
+          <div className="sub-head"><span>Chromatic aberration</span></div>
+          {CHROMATIC.map(slider)}
+          <div className="sub-head"><span>Transform</span></div>
+          {TRANSFORM.map(slider)}
+          <p className="muted hint">Masks and removals stay attached to the photo. Use Scale to fill any empty edges.</p>
         </Panel>
         <Panel title="Export">
           <ExportOptionsForm options={exportOptions} onChange={setExportOptions} />

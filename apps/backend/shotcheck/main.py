@@ -1,6 +1,7 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -18,11 +19,13 @@ from shotcheck.api.health import router as health_router
 from shotcheck.api.indexing import router as indexing_router
 from shotcheck.api.libraries import router as libraries_router
 from shotcheck.api.masks import router as masks_router
+from shotcheck.api.models import router as models_router
 from shotcheck.api.photos import router as photos_router
 from shotcheck.api.preferences import router as preferences_router
 from shotcheck.api.presets import router as presets_router
 from shotcheck.api.retouch import router as retouch_router
 from shotcheck.api.search import router as search_router
+from shotcheck.api.xmp import router as xmp_router
 from shotcheck.core.config import Settings
 from shotcheck.core.errors import AppError
 from shotcheck.core.security import local_access_guard
@@ -37,6 +40,7 @@ from shotcheck.services.embedding_service import EmbeddingService
 from shotcheck.services.export_sessions import ExportSessions
 from shotcheck.services.indexing_service import IndexingService
 from shotcheck.services.masking_service import MaskAssets, MaskingService
+from shotcheck.services.model_store import ModelStore
 from shotcheck.services.preference_service import PreferenceService, apply_preferences
 from shotcheck.services.retouch import InpaintingService
 from shotcheck.services.retouch_service import RetouchService
@@ -45,18 +49,24 @@ from shotcheck.services.thumbnail_service import ThumbnailService
 from shotcheck.services.vector_cache import VectorCache
 
 
+def models_dir(config: Settings) -> Path:
+    """Where the AI editing models live: set by Electron in development, else the data folder
+    (downloaded on demand from Settings)."""
+    return config.editing_models_dir or config.data_dir / "models"
+
+
 def editing_model(config: Settings, folder: str, adapter: Any) -> Any:
     """An editing model adapter if its weights are installed (loaded lazily on first use)."""
-    directory = config.editing_models_dir
-    if directory is None or not (directory / folder / "model.safetensors").is_file():
+    directory = models_dir(config)
+    if not (directory / folder / "model.safetensors").is_file():
         return None
     return adapter(directory / folder, config.device)
 
 
 def removal_model(config: Settings) -> InpaintingService | None:
     """LaMa, if its weights are installed (loaded lazily on first removal)."""
-    directory = config.editing_models_dir
-    if directory is None or not (directory / "big-lama.pt").is_file():
+    directory = models_dir(config)
+    if not (directory / "big-lama.pt").is_file():
         return None
     return LamaInpainter(directory / "big-lama.pt", config.device)
 
@@ -98,6 +108,19 @@ def create_app(
             inpainter or removal_model(config),
             app.state.masking,
         )
+
+        def install_models() -> None:
+            """Pick up freshly downloaded models without a restart (injected fakes stay)."""
+            masking, retouch = app.state.masking, app.state.retouch
+            masking.segmenter = segmenter or editing_model(
+                config, "sam2.1-hiera-small", Sam2Segmenter
+            )
+            masking.detector = detector or editing_model(
+                config, "grounding-dino-tiny", GroundingDinoDetector
+            )
+            retouch.inpainter = inpainter or removal_model(config)
+
+        app.state.models = ModelStore(models_dir(config), install_models)
         app.state.embeddings = embeddings or OpenClipEmbeddingService(config)
         app.state.indexing = IndexingService(
             database,
@@ -140,6 +163,8 @@ def create_app(
     app.include_router(export_router)
     app.include_router(masks_router)
     app.include_router(retouch_router)
+    app.include_router(xmp_router)
+    app.include_router(models_router)
 
     @app.exception_handler(AppError)
     async def app_error(_request: Request, exc: AppError) -> JSONResponse:

@@ -5,6 +5,7 @@ import { request } from '../services/api';
 import { SettingsPage } from './SettingsPage';
 
 vi.mock('../services/api', () => ({ request: vi.fn() }));
+vi.mock('../components/AiModels', () => ({ AiModels: () => null })); // tested on its own
 const mocked = vi.mocked(request);
 afterEach(() => { cleanup(); mocked.mockReset(); });
 

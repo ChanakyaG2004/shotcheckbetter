@@ -10,7 +10,7 @@ interface Props {
 /** Choose which settings groups to copy or save as a preset. */
 export function GroupsDialog({ title, confirmLabel, withName, initial, onConfirm, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [groups, setGroups] = useState<Set<SettingsGroup>>(new Set(initial ?? GROUPS.filter(g => g.key !== 'crop').map(g => g.key)));
+  const [groups, setGroups] = useState<Set<SettingsGroup>>(new Set(initial ?? GROUPS.filter(g => g.key !== 'crop' && g.key !== 'transform').map(g => g.key)));
   const [name, setName] = useState('');
   useEffect(() => { const d = dialog.current; d?.showModal(); return () => d?.close(); }, []);
   const toggle = (key: SettingsGroup) => setGroups(current => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });

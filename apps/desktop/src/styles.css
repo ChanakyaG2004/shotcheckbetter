@@ -255,6 +255,16 @@ progress { width: 100%; height: 8px; accent-color: var(--hover-border); margin: 
 .spinner { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+/* ---- AI models (Settings) ---- */
+.ai-models { margin-top: 18px; }
+.ai-models h2 { margin: 0 0 4px; font-size: 16px; }
+.ai-models progress { width: min(320px, 100%); vertical-align: middle; }
+.ai-models-ready { color: var(--strong); font-weight: 600; }
+
+/* ---- XMP ---- */
+.xmp-buttons { display: flex; gap: 6px; }
+.xmp-buttons button { flex: 1; font-size: 12px; }
+
 /* ---- Natural-language edits ---- */
 .command-bar { position: relative; flex: none; display: grid; gap: 6px; }
 .command-bar form { display: flex; gap: 6px; align-items: center; padding: 4px 4px 4px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }

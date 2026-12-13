@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { AiModels } from '../components/AiModels';
 import { request } from '../services/api';
 import type { Device, PreferencesResponse } from '../types/api';
 
@@ -64,5 +65,6 @@ export function SettingsPage({ onBack }: { onBack: () => void }) {
         {status && <span className="muted" role="status">{status}</span>}
       </div>
     </form>}
+    <AiModels />
   </>;
 }

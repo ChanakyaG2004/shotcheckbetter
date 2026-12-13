@@ -13,6 +13,7 @@ extraResources:
     to: backend
   - from: ../../build/models
     to: models
+    filter: [open_clip_model.safetensors] # AI editing models are downloaded on demand (Settings)
 mac:
   icon: assets/icon.icns
   category: public.app-category.photography

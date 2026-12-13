@@ -317,6 +317,34 @@ try {
   await expect(page.locator('.history button.current')).toHaveText('“brighten the dog a little and make the background darker”');
   const commanded = (await api(`/api/photos/${dogEdit.photo_id}/edits`))[0].settings.masks;
   assert.deepEqual(commanded.map(m => [m.name, m.invert, m.adjustments.exposure]), [['“dog”', false, 0.25], ['Background', true, -0.5]]);
+  // Lens & transform: geometry on the GPU; preview = export with perspective, distortion, CA, vignetting.
+  await page.getByRole('button', { name: 'Lens & transform', exact: true }).click();
+  for (const [id, value] of [['vertical', '40'], ['distortion', '30'], ['ca_red', '50'], ['vignetting', '40'], ['scale', '110']]) {
+    await page.locator(`#slider-${id}`).fill(value);
+  }
+  await expect(page.locator('.history button.current')).toHaveText('Scale 110');
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: path.join(root, 'artifacts/e2e-transform.png') });
+  const transformedPreview = await grab();
+  await page.locator('.export-form select').first().selectOption('jpeg');
+  const transformedExport = path.join(temp, 'dog-transformed.jpg');
+  await app.evaluate(({ dialog }, file) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: file }); }, transformedExport);
+  await page.getByRole('button', { name: 'Export photo' }).click();
+  await expect(page.getByText(/Exported to .*dog-transformed/)).toBeVisible({ timeout: 90000 });
+  const transformedMatch = compare(transformedPreview, transformedExport, 320);
+  assert.ok(transformedMatch.mean < 2.5, `transformed export differs from preview: ${JSON.stringify(transformedMatch)}`);
+  await page.getByRole('button', { name: 'Reset Lens & transform' }).click();
+  await expect(page.locator('.history button.current')).toHaveText('Reset lens & transform');
+  // XMP sidecar: written beside the original for other raw editors, and imported as a new version.
+  await page.getByRole('button', { name: 'Write XMP' }).click();
+  await expect(page.getByText('Wrote dog.xmp beside the original.')).toBeVisible();
+  const sidecarText = await readFile(path.join(photos, 'dog.xmp'), 'utf8');
+  assert.match(sidecarText, /crs:Exposure2012=/);
+  assert.match(sidecarText, /shotcheck:Settings=/);
+  await page.getByRole('button', { name: 'Import XMP' }).click();
+  await expect(page.getByLabel('Edit version')).toHaveValue(/.+/);
+  await expect(page.getByLabel('Edit version').locator('option', { hasText: 'From XMP' })).toHaveCount(1);
+  await expect(page.locator('.history button.current')).toHaveText('Imported dog.xmp');
   await page.locator('.export-form select').first().selectOption('jpeg');
   // Library: the edited photo's thumbnail becomes a GPU rendition; keyboard culling; filters; collections.
   await page.getByRole('button', { name: '← Library' }).click();
@@ -356,7 +384,7 @@ try {
   assert.equal((await readFile(path.join(exportDir, 'dog.jpg'), 'utf8')), 'existing file');
   assert.equal(exportedFiles.length, selectedCount + 1);
   await page.getByRole('button', { name: 'Done' }).click();
-  console.log('PASS: offline real-model Electron flow, secure IPC, token enforcement, gallery, preview, semantic/filename ranking, empty states, incremental indexing, restart persistence, HEIC, library rename, settings, develop (GPU identity, exposure, history, preview = export, 16-bit TIFF, originals protected), masks (radial local, preview = export, brush, AI subject), AI removal (only the selection changes in export, fills, protection), natural-language edits (unsupported, preview, cancel, apply), renditions, culling, filters, collections, batch export, backend shutdown.');
+  console.log('PASS: offline real-model Electron flow, secure IPC, token enforcement, gallery, preview, semantic/filename ranking, empty states, incremental indexing, restart persistence, HEIC, library rename, settings, develop (GPU identity, exposure, history, preview = export, 16-bit TIFF, originals protected), masks (radial local, preview = export, brush, AI subject), AI removal (only the selection changes in export, fills, protection), natural-language edits (unsupported, preview, cancel, apply), lens & transform (preview = export), XMP sidecars (write, import), renditions, culling, filters, collections, batch export, backend shutdown.');
   assert.ok((await stat(path.join(temp, 'state/shotcheck.sqlite3'))).size > 0);
 } finally {
   if (app) await app.close();

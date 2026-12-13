@@ -72,3 +72,21 @@ describe('crop ⇄ source mapping', () => {
     }
   });
 });
+
+describe('geometry with transform and lens', () => {
+  it('round-trips through perspective, rotate, aspect, scale, offset and distortion', () => {
+    const transform = { vertical: 40, horizontal: -25, rotate: 3.5, aspect: 20, scale: 110, offset_x: 10, offset_y: -15 };
+    for (const distortion of [0, 35, -50]) for (const rotation of [0, 90] as const) {
+      const settings = { ...DEFAULT_SETTINGS, transform, lens: { ...DEFAULT_SETTINGS.lens, distortion },
+        crop: { left: 0.1, top: 0.15, right: 0.85, bottom: 0.9, angle: -4, rotation, flip_horizontal: rotation === 90 } };
+      for (const o of [{ x: 0.5, y: 0.5 }, { x: 0.2, y: 0.8 }, { x: 0.9, y: 0.05 }]) {
+        const s = sourceCoordinate(settings, o, 6000, 4000);
+        const back = cropCoordinate(settings, s, 6000, 4000);
+        expect(back.x).toBeCloseTo(o.x, 6); expect(back.y).toBeCloseTo(o.y, 6);
+      }
+    }
+  });
+  it('is the identity at default settings', () => {
+    expect(sourceCoordinate(DEFAULT_SETTINGS, { x: 0.3, y: 0.7 }, 6000, 4000)).toEqual({ u: 0.3, v: 0.7 });
+  });
+});

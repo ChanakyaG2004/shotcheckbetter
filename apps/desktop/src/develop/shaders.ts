@@ -25,6 +25,11 @@ uniform vec4 uCrop;            // left, top, right, bottom (0..1 of the oriented
 uniform float uAngle;          // straighten, radians
 uniform int uRotation;         // 0, 90, 180, 270 (clockwise)
 uniform bool uFlip;
+uniform bool uTransformOn;
+uniform vec4 uTransformA;      // kv, kh, rotate (rad), aspect   (see geometry.ts)
+uniform vec3 uTransformB;      // scale, offset x, offset y
+uniform vec4 uLens;            // distortion k, vignetting, vignette exponent, unused
+uniform vec2 uCA;              // red, blue radial scale − 1
 uniform vec4 uTile;            // output region (0..1 of the crop)
 uniform mat3 uWhiteBalance;
 uniform float uExposure;
@@ -84,8 +89,32 @@ float valueNoise(vec2 p) {
   return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
 }
 
-// Output position → source texture coordinate (crop, straighten, flip, quarter turns).
-vec2 sourceCoord(vec2 o, out vec2 orientedNorm) {
+// Transform (perspective, rotate, aspect, scale, offset), inverse: output → before transform.
+vec2 transformInverse(vec2 p, vec2 frame) {
+  if (!uTransformOn) return p;
+  float L = max(frame.x, frame.y);
+  vec2 c = (p - 0.5) * frame / L;
+  c -= uTransformB.yz * 0.25;
+  c /= uTransformB.x;
+  float cr = cos(uTransformA.z), sr = sin(uTransformA.z);
+  c = vec2(cr * c.x + sr * c.y, -sr * c.x + cr * c.y);
+  c.y *= exp(-0.4 * uTransformA.w);
+  float w = 1.0 + uTransformA.x * c.y + uTransformA.y * c.x;
+  if (w < 0.05) return vec2(-1.0);
+  return (c / w) * L / frame + 0.5;
+}
+
+// Lens distortion correction: corrected source position → where to sample the source.
+vec2 lensDistort(vec2 uv) {
+  if (uLens.x == 0.0) return uv;
+  float radius = length(uSourceSize) * 0.5;
+  vec2 d = (uv - 0.5) * uSourceSize / radius;
+  return 0.5 + d * (1.0 + uLens.x * dot(d, d)) * radius / uSourceSize;
+}
+
+// Output position → source texture coordinate (crop, straighten, transform, flip, quarter
+// turns, lens). Mirrors sourceCoordinate() in geometry.ts.
+vec2 orientedCoord(vec2 o, out vec2 orientedNorm) {
   bool swapAxes = uRotation == 90 || uRotation == 270;
   vec2 frame = swapAxes ? uSourceSize.yx : uSourceSize;
   vec2 q = vec2(mix(uCrop.x, uCrop.z, o.x), mix(uCrop.y, uCrop.w, o.y)) * frame;
@@ -93,11 +122,16 @@ vec2 sourceCoord(vec2 o, out vec2 orientedNorm) {
   float c = cos(uAngle), s = sin(uAngle);
   vec2 p = (0.5 * frame + vec2(c * d.x + s * d.y, -s * d.x + c * d.y)) / frame;
   orientedNorm = p;
+  p = transformInverse(p, frame);
   if (uFlip) p.x = 1.0 - p.x;
   if (uRotation == 90) return vec2(p.y, 1.0 - p.x);
   if (uRotation == 180) return vec2(1.0 - p.x, 1.0 - p.y);
   if (uRotation == 270) return vec2(1.0 - p.y, p.x);
   return p;
+}
+vec2 sourceCoord(vec2 o, out vec2 orientedNorm) {
+  vec2 uv = orientedCoord(o, orientedNorm);
+  return lensDistort(uv);
 }
 
 vec3 develop(vec3 rgb, vec3 gains, float exposure) { return gains * (uWhiteBalance * rgb) * exp2(exposure); }
@@ -132,6 +166,16 @@ void main() {
   }
   vec2 texel = 1.0 / uSourceSize;
   vec3 rgb = texture(uSource, uv).rgb;
+  // Lens: lateral chromatic aberration (red and blue sampled at slightly scaled radii) and
+  // vignetting correction (a radial gain in the photo's own geometry).
+  if (uCA != vec2(0.0)) {
+    rgb.r = texture(uSource, 0.5 + (uv - 0.5) * (1.0 + uCA.x)).r;
+    rgb.b = texture(uSource, 0.5 + (uv - 0.5) * (1.0 + uCA.y)).b;
+  }
+  if (uLens.y != 0.0) {
+    vec2 d = (uv - 0.5) * uSourceSize / (length(uSourceSize) * 0.5);
+    rgb *= exp2(uLens.y * 1.5 * pow(dot(d, d), uLens.z * 0.5));
+  }
 
   // Effective settings at this pixel: global + sum of (mask weight × local adjustment).
   float exposure = uExposure;

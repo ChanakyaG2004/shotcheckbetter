@@ -11,7 +11,17 @@ from shotcheck.db.models import Preset
 from shotcheck.schemas.edits import EditSettings
 
 router = APIRouter(prefix="/api/presets", tags=["presets"])
-Group = Literal["basic", "tone_curve", "color_mixer", "color_grading", "detail", "effects", "crop"]
+Group = Literal[
+    "basic",
+    "tone_curve",
+    "color_mixer",
+    "color_grading",
+    "detail",
+    "effects",
+    "crop",
+    "lens",
+    "transform",
+]
 
 
 class PresetCreate(BaseModel):
@@ -35,9 +45,12 @@ class PresetResponse(BaseModel):
 
 
 def _response(preset: Preset) -> PresetResponse:
-    return PresetResponse(id=preset.id, name=preset.name, groups=json.loads(preset.groups),
-                          settings=EditSettings.model_validate_json(preset.settings)
-                          .model_dump(by_alias=True))
+    return PresetResponse(
+        id=preset.id,
+        name=preset.name,
+        groups=json.loads(preset.groups),
+        settings=EditSettings.model_validate_json(preset.settings).model_dump(by_alias=True),
+    )
 
 
 @router.get("", response_model=list[PresetResponse])
@@ -50,8 +63,11 @@ def list_presets(request: Request) -> list[PresetResponse]:
 def create_preset(data: PresetCreate, request: Request) -> PresetResponse:
     try:
         with request.app.state.database.session() as session:
-            preset = Preset(name=data.name, groups=json.dumps(sorted(set(data.groups))),
-                            settings=data.settings.dump())
+            preset = Preset(
+                name=data.name,
+                groups=json.dumps(sorted(set(data.groups))),
+                settings=data.settings.dump(),
+            )
             session.add(preset)
             session.flush()
             return _response(preset)

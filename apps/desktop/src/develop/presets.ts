@@ -1,17 +1,18 @@
 import {
-  DEFAULT_BASIC, DEFAULT_COLOR_GRADING, DEFAULT_COLOR_MIXER, DEFAULT_CROP, DEFAULT_DETAIL, DEFAULT_EFFECTS, DEFAULT_TONE_CURVE,
+  DEFAULT_BASIC, DEFAULT_COLOR_GRADING, DEFAULT_COLOR_MIXER, DEFAULT_CROP, DEFAULT_DETAIL, DEFAULT_EFFECTS, DEFAULT_LENS, DEFAULT_TONE_CURVE, DEFAULT_TRANSFORM,
   type EditSettings,
 } from './settings';
 
-export type SettingsGroup = 'basic' | 'tone_curve' | 'color_mixer' | 'color_grading' | 'detail' | 'effects' | 'crop';
+export type SettingsGroup = 'basic' | 'tone_curve' | 'color_mixer' | 'color_grading' | 'detail' | 'effects' | 'crop' | 'lens' | 'transform';
 export const GROUPS: { key: SettingsGroup; label: string }[] = [
   { key: 'basic', label: 'Basic (tone, presence, white balance)' }, { key: 'tone_curve', label: 'Tone curve' },
   { key: 'color_mixer', label: 'Colour mixer' }, { key: 'color_grading', label: 'Colour grading' },
   { key: 'detail', label: 'Detail' }, { key: 'effects', label: 'Effects' }, { key: 'crop', label: 'Crop & geometry' },
+  { key: 'lens', label: 'Lens corrections' }, { key: 'transform', label: 'Transform' },
 ];
 const DEFAULTS: Record<SettingsGroup, unknown> = {
   basic: DEFAULT_BASIC, tone_curve: DEFAULT_TONE_CURVE, color_mixer: DEFAULT_COLOR_MIXER, color_grading: DEFAULT_COLOR_GRADING,
-  detail: DEFAULT_DETAIL, effects: DEFAULT_EFFECTS, crop: DEFAULT_CROP,
+  detail: DEFAULT_DETAIL, effects: DEFAULT_EFFECTS, crop: DEFAULT_CROP, lens: DEFAULT_LENS, transform: DEFAULT_TRANSFORM,
 };
 
 export interface Preset { id: string; name: string; groups: SettingsGroup[]; patch: Partial<{ [K in SettingsGroup]: Partial<EditSettings[K]> }>; builtIn?: boolean }

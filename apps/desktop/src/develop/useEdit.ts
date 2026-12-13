@@ -87,5 +87,11 @@ export function useEdit(photoId: string) {
   const select = useCallback((id: string) => run(() => request<EditResponse>(`/api/edits/${id}`)), [run]);
   const duplicate = useCallback(() => run(() => request<EditResponse>(`/api/photos/${photoId}/edits`, { method: 'POST', body: JSON.stringify({ copy_from: current.current!.id }) })), [run, photoId]);
 
-  return { edits, edit, draft, draftRef, setDraft, history, error, commit, undo, redo, goTo, select, duplicate };
+  /** Read the photo's XMP sidecar into a new version (existing versions are kept). */
+  const importXmp = useCallback(() => run(() => request<EditResponse>(`/api/photos/${photoId}/xmp/import`, { method: 'POST' })), [run, photoId]);
+
+  /** Resolves once every queued save has reached the server. */
+  const flush = useCallback(() => queue.current.then(() => current.current), []);
+
+  return { edits, edit, draft, draftRef, setDraft, history, error, commit, undo, redo, goTo, select, duplicate, importXmp, flush };
 }
