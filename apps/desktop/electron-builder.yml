@@ -1,0 +1,35 @@
+appId: com.shotcheck.desktop
+productName: ShotCheck
+directories:
+  output: ../../release
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+asar: true
+afterPack: ../../scripts/after-pack.cjs
+extraResources:
+  - from: ../../build/backend/shotcheck-backend
+    to: backend
+  - from: ../../build/models
+    to: models
+    filter: [open_clip_model.safetensors] # AI editing models are downloaded on demand (Settings)
+mac:
+  icon: assets/icon.icns
+  category: public.app-category.photography
+  target:
+    - target: dmg
+      arch: [arm64]
+    - target: zip
+      arch: [arm64]
+  identity: '-'
+  hardenedRuntime: false
+  minimumSystemVersion: '14.0'
+  extendInfo:
+    NSDocumentsFolderUsageDescription: ShotCheck reads photos from folders you add to your library.
+    NSDesktopFolderUsageDescription: ShotCheck reads photos from folders you add to your library.
+    NSDownloadsFolderUsageDescription: ShotCheck reads photos from folders you add to your library.
+    NSRemovableVolumesUsageDescription: ShotCheck reads photo libraries on external drives you select.
+dmg:
+  title: ShotCheck
+artifactName: '${productName}-${version}-${arch}.${ext}'

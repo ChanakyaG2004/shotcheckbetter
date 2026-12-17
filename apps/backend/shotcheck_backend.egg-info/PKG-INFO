@@ -1,0 +1,25 @@
+Metadata-Version: 2.4
+Name: shotcheck-backend
+Version: 0.1.2
+Summary: Local desktop photo library and semantic search backend
+Requires-Python: <3.12,>=3.11
+Requires-Dist: fastapi<1,>=0.115
+Requires-Dist: uvicorn<1,>=0.34
+Requires-Dist: pydantic-settings<3,>=2.7
+Requires-Dist: sqlalchemy<3,>=2.0
+Requires-Dist: Pillow<13,>=11
+Requires-Dist: numpy<3,>=2
+Requires-Dist: rawpy<0.28,>=0.27
+Requires-Dist: pillow-heif<2,>=1.8
+Requires-Dist: transformers<5.25,>=5.24
+Requires-Dist: torch<3,>=2.6
+Requires-Dist: torchvision<1,>=0.21
+Requires-Dist: open_clip_torch<4,>=3
+Requires-Dist: filelock<4,>=3.18
+Provides-Extra: dev
+Requires-Dist: pytest<10,>=8; extra == "dev"
+Requires-Dist: httpx<1,>=0.28; extra == "dev"
+Requires-Dist: ruff<1,>=0.11; extra == "dev"
+Requires-Dist: mypy<2,>=1.15; extra == "dev"
+Provides-Extra: packaging
+Requires-Dist: pyinstaller<7,>=6.16; extra == "packaging"

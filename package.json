@@ -1,0 +1,31 @@
+{
+  "name": "shotcheck-workspace",
+  "version": "0.1.2",
+  "private": true,
+  "workspaces": [
+    "apps/desktop"
+  ],
+  "scripts": {
+    "website": "node apps/website/serve.mjs",
+    "dev": "npm run dev --workspace @shotcheck/desktop",
+    "backend": ".venv/bin/python -m shotcheck",
+    "build": "npm run build --workspace @shotcheck/desktop",
+    "typecheck": "npm run typecheck --workspace @shotcheck/desktop",
+    "test": "npm run test --workspace @shotcheck/desktop",
+    "test:backend": ".venv/bin/python -m pytest apps/backend/tests",
+    "check:backend": ".venv/bin/python -m ruff check apps/backend && .venv/bin/python -m mypy --config-file apps/backend/pyproject.toml apps/backend/shotcheck",
+    "start": "npm run build && SHOTCHECK_MANAGED_BACKEND=1 SHOTCHECK_BUILT_RENDERER=1 npm exec --workspace @shotcheck/desktop electron .",
+    "build:backend": ".venv/bin/python -m PyInstaller --noconfirm --distpath build/backend --workpath build/pyinstaller scripts/backend.spec",
+    "bundle:model": ".venv/bin/python scripts/bundle_model.py",
+    "dist": "npm run build && npm run build:backend && npm run bundle:model && npm run dist --workspace @shotcheck/desktop",
+    "test:e2e": "node scripts/e2e.mjs",
+    "verify:dist": "node scripts/verify_distribution.mjs",
+    "screenshots": "node scripts/screenshots.mjs",
+    "fetch:editing-models": ".venv/bin/python scripts/fetch_editing_models.py",
+    "eval:retouch": ".venv/bin/python scripts/retouch_eval.py",
+    "measure:develop": "node scripts/measure_develop.mjs"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

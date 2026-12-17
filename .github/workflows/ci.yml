@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    # Apple Silicon runner (macos-latest is arm64), matching the supported build target.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: apps/backend/requirements.lock
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.12"
+          cache: npm
+
+      - name: Install backend dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -r apps/backend/requirements.lock
+          .venv/bin/python -m pip install -e 'apps/backend[dev]'
+
+      - name: Install desktop dependencies
+        run: npm ci
+
+      - name: Backend lint and types
+        run: npm run check:backend
+
+      - name: Backend tests
+        run: npm run test:backend
+
+      - name: Renderer and Electron type checks + build
+        run: npm run build
+
+      - name: Renderer tests
+        run: npm test
